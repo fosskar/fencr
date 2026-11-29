@@ -4,8 +4,8 @@
 #
 #   fencr.sandboxes.myagent.services = [ my-agent-module ];
 #
-# bridge, subnet, tap, mac and vsock cid derive from the instance's id, so
-# instances never collide.
+# subnet, mac and vsock cid derive from the instance's id, so instances
+# never collide.
 { inputs }:
 {
   config,
