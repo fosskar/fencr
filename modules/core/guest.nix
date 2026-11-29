@@ -83,10 +83,7 @@ in
       microvm = {
         hypervisor = "firecracker";
         # nixpkgs' glibc build ships an empty seccomp policy; only musl gets the allowlist
-        # the cargo hook demands a system aws-lc the 1.17.0 package does not pass; nixpkgs#585649
-        firecracker.package = pkgs.pkgsStatic.firecracker.overrideAttrs (old: {
-          preBuild = (old.preBuild or "") + "unset AWS_LC_SYS_USE_SYSTEM\n";
-        });
+        firecracker.package = pkgs.pkgsStatic.firecracker;
         firecracker.extraArgs = [
           "--log-path"
           "/proc/self/fd/2"
