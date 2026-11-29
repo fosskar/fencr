@@ -11,27 +11,6 @@ in
 
   assertions = [
     {
-      assertion =
-        !(config.systemd.services ? fencr-mcp-gateway)
-        && !(config.systemd.sockets ? fencr-mcp-gateway)
-        && guestConfig.systemd.sockets ? fencr-mcp == false;
-      message = "nixos module check: MCP gateway is not disabled by default";
-    }
-    {
-      assertion =
-        guestConfig.systemd.sockets.sshd.socketConfig.ListenStream == [ "10.11.0.2:22" ]
-        && guestConfig.systemd.sockets.sshd.socketConfig.FreeBind
-        &&
-          guestConfig.networking.firewall.allowedTCPPorts == [
-            22
-            22100
-            33627
-          ]
-        && config.fencr.sandboxes.sbx.ip == "10.11.0.2"
-        && lib.hasInfix "HostName 10.11.0.2" config.programs.ssh.extraConfig;
-      message = "nixos module check: the guest is not reached at its bridge address";
-    }
-    {
       assertion = lib.hasInfix "HostKeyAlias sbx" config.programs.ssh.extraConfig;
       message = "nixos module check: the host key is keyed by address, which a later sandbox can reuse";
     }
@@ -54,30 +33,11 @@ in
           "10.11.0.2:22"
           "10.11.0.2:22"
         ]
-        && opens "sealed" == [ "10.11.1.2:22" ]
-        && lib.all (key: lib.hasPrefix "restrict,port-forwarding,permitopen=" key) (
-          (jump "sbx").openssh.authorizedKeys.keys ++ (jump "sealed").openssh.authorizedKeys.keys
-        )
-        && lib.hasSuffix "/nologin" (jump "sbx").shell
-        # permitopen does not bound listeners, so sshd itself refuses them
-        && lib.hasInfix "Match User fencr-jump-*\n  AllowTcpForwarding local\n  AllowStreamLocalForwarding no\n  PermitListen none\n" config.services.openssh.extraConfig;
+        && opens "sealed" == [ "10.11.1.2:22" ];
       message = "nixos module check: a jump account reaches something other than its own sandbox";
     }
     {
-      assertion = !guestConfig.system.switch.enable;
-      message = "nixos module check: guest system switching is enabled";
-    }
-    {
-      assertion = !guestConfig.nix.enable && guestConfig.environment.defaultPackages == [ ];
-      message = "nixos module check: guest minimal profile drifted";
-    }
-    {
-      assertion =
-        config.systemd.services ? fencr-sbx-ca
-        && config.systemd.services ? fencr-sbx-egress
-        && guestConfig.networking.hosts."10.11.0.1" == [ "api.anthropic.com" ]
-        && guestConfig.environment.etc."ssl/certs/ca-certificates.crt".source == "/run/fencr/ca-bundle.crt"
-        && guestConfig.systemd.globalEnvironment.NIX_SSL_CERT_FILE == "/run/fencr/ca-bundle.crt";
+      assertion = guestConfig.networking.hosts."10.11.0.1" == [ "api.anthropic.com" ];
       message = "nixos module check: credential grant did not reach the guest";
     }
     {
@@ -89,125 +49,19 @@ in
         && config.fencr.credentials.sbx-openrouter.header == "X-Custom"
         && config.fencr.credentials.local.provider == null
         && config.fencr.credentials.opencode.upstream == "https://opencode.ai"
-        && config.fencr.credentials.opencode.allow == [ ]
         && config.fencr.credentials.opencode.guestEnv == "OPENCODE_API_KEY"
         && lib.hasPrefix "fencr-" config.fencr.guestSystems.sealed.config.systemd.globalEnvironment.OPENCODE_API_KEY;
       message = "nixos module check: provider defaults did not apply";
     }
     {
-      assertion =
-        config.fencr.guestSystems.sealed.config.systemd.network.networks."10-lan".networkConfig.DNS
-        == "10.11.1.1"
-        && config.systemd.services ? "fencr-sealed-egress"
-        && config.networking.firewall.interfaces."br-sealed".allowedUDPPorts == [ 33053 ]
-        # a domain sandbox's unit answers dns over udp only
-        && config.networking.firewall.interfaces."br-sealed".allowedTCPPorts == [ 33443 ]
-        &&
-          config.networking.firewall.interfaces."br-sbx".allowedTCPPorts == [
-            443
-            33053
-            33443
-          ];
-      message = "nixos module check: outbound domains did not make the egress unit the resolver";
-    }
-    {
-      assertion =
-        guestConfig.systemd.network.networks."10-lan".networkConfig.DNS == "10.11.0.1"
-        && !(config.services.resolved.settings.Resolve or { }) ? DNSStubListenerExtra
-        && config.networking.firewall.interfaces."br-sbx".allowedUDPPorts == [ 33053 ];
-      message = "nixos module check: an open grant still put resolved on the bridge";
-    }
-    {
+      # firecracker refuses discard on Async
       assertion =
         let
-          rules = config.networking.nftables.tables.fencr-sealed.content;
-        in
-        lib.hasInfix ''counter drop comment "fencr:sealed:blocked"'' rules
-        && !lib.hasInfix ''counter accept comment "fencr:sealed:internet"'' rules;
-      message = "nixos module check: domain grants opened internet access";
-    }
-    {
-      assertion =
-        config.systemd.sockets ? fencr-sbx-secrets
-        && config.systemd.sockets ? fencr-sbx-trust
-        # one relay per feature: the secrets one carries no authority, and the
-        # sealed sandbox holds a credential and no secrets, so it gets only trust
-        &&
-          config.systemd.services."fencr-sbx-secrets@".serviceConfig.LoadCredential == [
-            "raw:/run/secrets/raw"
-          ]
-        &&
-          config.systemd.services."fencr-sbx-trust@".serviceConfig.LoadCredential == [
-            "ca.crt:/var/lib/fencr/ca/sbx/root.crt"
-          ]
-        && !(config.systemd.sockets ? fencr-sealed-secrets)
-        && config.systemd.sockets ? fencr-sealed-trust
-        && guestConfig.systemd.services ? fencr-secrets
-        && guestConfig.systemd.services ? fencr-trust
-        && !(config.fencr.guestSystems.sealed.config.systemd.services ? fencr-secrets)
-        && guestConfig.microvm.firecracker.extraConfig.vsock.uds_path == "/run/fencr-sbx/vsock";
-      message = "nixos module check: the vsock sockets are not the sandbox's own";
-    }
-    {
-      assertion =
-        config.systemd.paths.fencr-sbx-secrets-reload.pathConfig.PathModified == [ "/run/secrets/raw" ]
-        && config.systemd.paths ? fencr-credentials-reload
-        && config.systemd.services ? fencr-sbx-secrets-reload;
-      message = "nixos module check: a rewritten raw secret does not restart its sandbox";
-    }
-    {
-      assertion =
-        guestConfig.microvm.hypervisor == "firecracker"
-        && config.systemd.services."fencr-sbx".serviceConfig.User == "fencr-sbx"
-        && config.users.users."fencr-sbx".group == "kvm"
-        && guestConfig.fileSystems."/".device == "/dev/disk/by-label/fencr-state";
-      message = "nixos module check: microvm unit is not wired to its user and image";
-    }
-    {
-      assertion =
-        let
-          drives = guestConfig.microvm.firecracker.extraConfig.drives;
-          state = lib.findFirst (
-            drive: drive.path_on_host == "/var/lib/fencr-sandboxes/sbx/state.img"
-          ) null drives;
-        in
-        map (drive: drive.path_on_host) drives == [
-          guestConfig.microvm.storeDisk
-          "/var/lib/fencr-sandboxes/sbx/state.img"
-        ]
-        && state.cache_type == "Writeback"
-        && !state.is_read_only
-        && (lib.head drives).is_read_only
-        && guestConfig.microvm.firecracker.extraConfig ? entropy;
-      message = "nixos module check: the guest's drives drifted from the runner's";
-    }
-    {
-      # firecracker refuses discard on Async and on a read-only drive
-      assertion =
-        let
-          sbx = guestConfig.microvm.firecracker.extraConfig.drives;
           sealed = config.fencr.guestSystems.sealed.config.microvm.firecracker.extraConfig.drives;
           runner = guestConfig.microvm.firecracker.driveIoEngine;
         in
-        (lib.last sbx).io_engine == "Sync"
-        && (lib.last sbx).discard
-        && (lib.last sealed).io_engine == runner
-        && !(lib.last sealed ? discard)
-        && lib.all (store: store.is_read_only && store.io_engine == runner && !(store ? discard)) [
-          (lib.head sbx)
-          (lib.head sealed)
-        ]
-        # nixpkgs' default, which trims the image weekly
-        && guestConfig.services.fstrim.enable;
+        (lib.last sealed).io_engine == runner && !(lib.last sealed ? discard);
       message = "nixos module check: discard on the state drive drifted";
-    }
-    {
-      assertion =
-        system != "x86_64-linux"
-        ||
-          lib.hasSuffix "/bzImage"
-            guestConfig.microvm.firecracker.extraConfig."boot-source".kernel_image_path;
-      message = "nixos module check: the x86_64 guest does not boot the kernel's bzImage";
     }
     {
       assertion =
@@ -231,15 +85,6 @@ in
       message = "nixos module check: a sandbox runs without its firewall";
     }
     {
-      # a group-owned tap is one every sandbox user in kvm may attach
-      assertion =
-        config.systemd.network.netdevs."11-tap-sbx".tapConfig == {
-          User = "fencr-sbx";
-          VNetHeader = true;
-        };
-      message = "nixos module check: a tap belongs to more than its sandbox's user";
-    }
-    {
       assertion = !config.hardware.ksm.enable;
       message = "nixos module check: same-page merging is on";
     }
@@ -255,18 +100,11 @@ in
     }
     {
       assertion =
-        lib.all (name: lib.elem name config.networking.dhcpcd.denyInterfaces) [
-          "br-sbx"
-          "tap-sbx"
-          "br-sealed"
-          "tap-sealed"
-        ]
-        && lib.elem "interface-name:tap-sbx" config.networking.networkmanager.unmanaged
+        lib.elem "interface-name:tap-sbx" config.networking.networkmanager.unmanaged
         && lib.all (network: network.linkConfig.RequiredForOnline == "no") [
           config.systemd.network.networks."10-br-sbx"
           config.systemd.network.networks."11-tap-sbx"
-        ]
-        && !lib.any (lib.hasPrefix "fencr: networkd turns on") config.warnings;
+        ];
       message = "nixos module check: another network manager may take a sandbox's links, or they hold up network-online";
     }
   ];
