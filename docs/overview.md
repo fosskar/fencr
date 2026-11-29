@@ -154,7 +154,7 @@ sequenceDiagram
   A->>E: TLS to api.anthropic.com<br/>(/etc/hosts → bridge)
   E->>A: certificate from the sandbox's own ca
   A->>E: POST /v1/messages<br/>x-api-key: fencr-9f3c…
-  E->>E: allow entry matches?<br/>read secret from<br/>$CREDENTIALS_DIRECTORY
+  E->>E: allow entry matches?<br/>secret read at start from<br/>$CREDENTIALS_DIRECTORY
   E->>U: same request,<br/>real key in the header
   U-->>E: response
   E-->>A: response, with the value scrubbed back

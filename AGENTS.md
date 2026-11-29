@@ -170,7 +170,7 @@ configuration, SSH access and the checkpoint commands.
   granted domain from the sandbox's own authority, which `fencr-<name>-ca.service`
   keeps in `/var/lib/fencr/ca/<name>`, so a certificate minted for one sandbox is
   worthless against another. It injects that
-  credential's header, read from `$CREDENTIALS_DIRECTORY` per request rather
+  credential's header, read from `$CREDENTIALS_DIRECTORY` once at start rather
   than from its environment, and scrubs the value back to the placeholder in
   the response, in headers and in bodies up to 1 MiB, so an upstream that
   echoes a request cannot hand the guest the real key. For a stored
