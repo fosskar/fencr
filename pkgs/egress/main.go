@@ -165,7 +165,11 @@ func run(cfg *config) error {
 	}
 	var terminator *http.Server
 	if len(intercept) > 0 {
-		authority, err := loadAuthority()
+		domains := map[string]bool{}
+		for domain := range intercept {
+			domains[domain] = true
+		}
+		authority, err := loadAuthority(domains)
 		if err != nil {
 			return err
 		}
