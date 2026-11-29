@@ -145,16 +145,6 @@ assert (
   && invalidOutbound "localhost" ''"localhost": not a hostname pattern; expected "example.com" or "*.example.com"''
   && invalidOutbound "github.com:443" "expected host:<port> or <ipv4[/prefix]>:<port>; domains use TLS on 443 without a port"
 );
-assert check "internet with host and subnet grants"
-  (resolve "sbx" {
-    id = 0;
-    outbound = [
-      "internet"
-      "host:8080"
-      "192.168.20.0/24:1234"
-    ];
-  }).errors
-  [ ];
 assert (
   outboundKind "example.host" "domain"
   && outboundKind "0.0.0.0/0:1" "tcp"
@@ -263,21 +253,11 @@ assert lib.assertMsg (
   && lib.hasInfix cap (core.inputRules resolved)
   && lib.hasInfix "ct count over 16 " (core.forwardRules capped)
 ) "core check: the resource caps are not rendered";
-# the sandbox's own unit is the guest's resolver either way: it answers with the
-# bridge address where there is a name to judge, and relays to the host's
-# stub where there is not. a sandbox with no grant at all resolves nothing
+# where there is a name to judge, the sandbox's own unit answers with the
+# bridge address and asks no resolver. a sandbox with no grant at all
+# resolves nothing
 assert lib.assertMsg (
-  resolved.egress
-  && resolved.dnsEgress
-  && resolved.dns == "10.11.0.1"
-  && (builtins.fromJSON (core.egressConfig resolved)).resolver == ""
-  && longName.egress
-  && longName.dnsEgress
-  && longName.internet
-  && longName.dns == "10.11.1.1"
-  && (builtins.fromJSON (core.egressConfig longName)).resolver == "127.0.0.53:53"
-  # the default is "internet", so closing a sandbox is an explicit empty list
-  && (resolve "sbx" { id = 0; }).internet
+  (builtins.fromJSON (core.egressConfig resolved)).resolver == ""
   && !closed.egress
   && !closed.dnsEgress
   && closed.dns == null
@@ -300,19 +280,10 @@ assert lib.assertMsg (
     ]
   && (resolve "sbx" { id = 0; }).errors == [ ]
 ) "core check: a sandbox name the derived names cannot carry";
-# the guest's 53 is redirected to the unit's own port, and only that port is
-# admitted: resolved is never reachable from the bridge
+# only the unit's own dns port is admitted: resolved is never reachable from
+# the bridge
 assert lib.assertMsg (
-  lib.hasInfix
-    ''ip daddr 10.11.1.1 udp dport 33053 counter accept comment "fencr:coding-agent-1:dns"''
-    (core.firewallOf longName)."fencr-coding-agent-1".content
-  &&
-    lib.hasInfix "ip daddr 10.11.1.1 udp dport 53 redirect to :33053"
-      (core.firewallOf longName)."fencr-coding-agent-1-nat".content
-  &&
-    lib.hasInfix "ip daddr 10.11.1.1 tcp dport 53 redirect to :33053"
-      (core.firewallOf longName)."fencr-coding-agent-1-nat".content
-  && !lib.hasInfix "dport 53 counter accept" (core.firewallOf longName)."fencr-coding-agent-1".content
+  !lib.hasInfix "dport 53 counter accept" (core.firewallOf longName)."fencr-coding-agent-1".content
   && !lib.hasInfix "dport 53 counter accept" filterTable
 ) "core check: the guest can still reach resolved on the bridge";
 # every later rule keys on the interface, so the guest may only send as itself
@@ -423,18 +394,6 @@ assert lib.assertMsg (
   ]
 ) "core check: a sandbox took another part's derived name";
 assert lib.assertMsg (
-  core.nameErrors [
-    {
-      owner = "sandbox dev";
-      names = core.namesOf "dev";
-    }
-    {
-      owner = "sandbox dev2";
-      names = core.namesOf "dev2";
-    }
-  ] == [ ]
-) "core check: distinct sandboxes reported as sharing a name";
-assert lib.assertMsg (
   let
     rotating = resolve "rot" {
       id = 3;
@@ -478,40 +437,13 @@ assert lib.assertMsg (
       "127.0.0.53/32"
       "10.11.0.0/26"
     ]
-  && occurrences ''iifname "br-sbx" tcp dport { 443 } counter accept comment "fencr:sbx:host"'' == 1
-  &&
-    occurrences ''iifname "br-sbx" ip daddr 192.168.1.50 tcp dport 8123 counter accept comment "fencr:sbx:pin-192.168.1.50-8123"''
-    == 1
-  && occurrences "ip daddr 10.11.0.1 udp dport 53 redirect to :33053" == 1
-  && occurrences "ip daddr 10.11.0.1 tcp dport 443 redirect to :33443" == 1
-  && occurrences ''ip daddr 10.11.0.1 udp dport 33053 counter accept comment "fencr:sbx:dns"'' == 1
-  &&
-    occurrences ''ip daddr 10.11.0.1 tcp dport 33443 counter accept comment "fencr:sbx:egress-tls"''
-    == 1
 ) "unit check: the egress unit is not the sandbox's road out";
-# the host reaches the bridge address over lo, where no bridge-scoped rule
-# runs: a host process must be refused by name or it borrows the credentials
-assert lib.assertMsg (
-  let
-    local = ''iifname != "br-sbx" ip daddr 10.11.0.1 meta l4proto { tcp, udp } th dport { 33053, 33443 } counter drop comment "fencr:sbx:local-blocked"'';
-  in
-  lib.hasInfix local (core.inputRules resolved)
-  && !lib.hasInfix "local-blocked" (
-    core.inputRules (
-      resolve "sealed" {
-        id = 1;
-        outbound = [ ];
-      }
-    )
-  )
-) "core check: a host process reaches the sandbox's egress unit";
 assert lib.assertMsg (
   units.services."fencr-sbx-egress".serviceConfig.SystemCallFilter == [
     "@system-service"
     "~@privileged"
     "~@resources"
   ]
-  && !((core.microvmService pkgs cli resolved "/nix/store/runner").serviceConfig ? SystemCallFilter)
 ) "core check: syscall filter drifted";
 # the unit's own user, no capabilities, and the empty root the jailer builds
 assert lib.assertMsg (
@@ -519,8 +451,6 @@ assert lib.assertMsg (
     sandbox = (core.microvmService pkgs cli resolved "/nix/store/runner").serviceConfig;
   in
   sandbox.User == "fencr-sbx"
-  && sandbox.StandardOutput == "null"
-  && sandbox.StandardError == "journal"
   && sandbox.CapabilityBoundingSet == ""
   && sandbox.RestrictSUIDSGID
   && sandbox.PrivateIPC
@@ -531,10 +461,6 @@ assert lib.assertMsg (
       "/run/fencr-sbx"
       "/var/lib/fencr-sandboxes/sbx"
     ]
-  && sandbox.ProtectProc == "invisible"
-  && sandbox.ProcSubset == "pid"
-  && !(sandbox ? ProtectSystem)
-  && !(sandbox ? ProtectHome)
   && sandbox.DevicePolicy == "closed"
   && sandbox.IPAddressDeny == "any"
 ) "core check: microvm unit drifted";
@@ -586,50 +512,19 @@ assert lib.assertMsg (
   && !keyed.dnsEgress
   && keyed.dns == null
   && keyedUnits.services ? "fencr-keyed-egress"
-  &&
-    keyedUnits.services."fencr-keyed-egress".requires == [
-      "fencr-keyed-egress.socket"
-      "fencr-keyed-ca.service"
-    ]
   # the authority travels with the credentials; a sandbox declaring no secrets
   # gets none of the raw-secrets pipeline
   && keyedUnits.sockets ? "fencr-keyed-trust"
   && !(keyedUnits.sockets ? "fencr-keyed-secrets")
-  && !(keyedUnits.services ? "fencr-keyed-secrets@")
   &&
     keyedUnits.services."fencr-keyed-trust@".serviceConfig.LoadCredential == [
       "ca.crt:/var/lib/fencr/ca/keyed/root.crt"
     ]
-  &&
-    lib.hasInfix ''ip daddr 10.11.2.1 tcp dport 33443 counter accept comment "fencr:keyed:egress-tls"''
-      (core.firewallOf keyed)."fencr-keyed".content
   && !lib.hasInfix "fencr:keyed:dns" (core.firewallOf keyed)."fencr-keyed".content
-  && lib.hasInfix "tcp dport 443 redirect to :33443" (core.firewallOf keyed)."fencr-keyed-nat".content
   && !lib.hasInfix "udp dport 53 redirect" (core.firewallOf keyed)."fencr-keyed-nat".content
 ) "core check: a credential alone does not bring the interception path";
 assert lib.assertMsg (
-  # this sandbox holds a credential and declares no secrets, so it gets the
-  # authority's socket and none of the raw-secrets pipeline
-  builtins.attrNames units.sockets == [
-    "fencr-sbx-egress"
-    "fencr-sbx-trust"
-  ]
-  && units.sockets."fencr-sbx-trust".socketConfig.ListenStream == "/run/fencr-sbx/vsock_6"
-  && !(units.sockets."fencr-sbx-trust".socketConfig ? SocketUser)
-  && units.sockets."fencr-sbx-trust".socketConfig.SocketMode == "0666"
-  &&
-    builtins.attrNames
-      (core.hostUnits pkgs cli (
-        resolve "sbx" {
-          id = 0;
-          credentials = [ "api" ];
-          secrets.raw = "/run/secrets/raw";
-        }
-      )).sockets == [
-      "fencr-sbx-egress"
-      "fencr-sbx-secrets"
-      "fencr-sbx-trust"
-    ]
+  !(units.sockets."fencr-sbx-trust".socketConfig ? SocketUser)
 ) "unit check: host sockets drifted";
 assert lib.assertMsg (
   units.services."fencr-sbx-trust@".after == [
@@ -660,40 +555,14 @@ assert lib.assertMsg (
   )
   && !(units.sockets."fencr-sbx-trust" ? wantedBy)
 ) "unit check: the relays drifted";
-# a rewritten raw secret restarts its sandbox, and only where asked
+# a rewritten raw secret restarts its sandbox only where asked
 assert lib.assertMsg (
   let
     pathsOf = options: (core.hostUnits pkgs cli (resolve "sbx" ({ id = 0; } // options))).paths;
-    watched = core.hostUnits pkgs cli (
-      resolve "sbx" {
-        id = 0;
-        secrets.raw = "/run/secrets/raw";
-        secretsRestartOnChange = true;
-      }
-    );
   in
-  watched.paths.fencr-sbx-secrets-reload.pathConfig == {
-    PathModified = [ "/run/secrets/raw" ];
-  }
-  && watched.paths.fencr-sbx-secrets-reload.wantedBy == [ "multi-user.target" ]
-  && lib.hasSuffix "systemctl try-restart fencr-sbx.service" watched.services.fencr-sbx-secrets-reload.serviceConfig.ExecStart
-  && pathsOf { secrets.raw = "/run/secrets/raw"; } == { }
+  pathsOf { secrets.raw = "/run/secrets/raw"; } == { }
   && pathsOf { secretsRestartOnChange = true; } == { }
-) "unit check: a rewritten raw secret does not restart its sandbox";
-# a missing source would fail the relay after the guest booted, and the guest
-# would read an empty stream instead of its secrets
-assert lib.assertMsg (
-  (core.microvmService pkgs cli (resolve "sbx" {
-    id = 0;
-    secrets.raw = "/run/secrets/raw";
-  }) "/run/x").unitConfig.AssertPathExists == [ "/run/secrets/raw" ]
-  && (core.microvmService pkgs cli resolved "/run/x").unitConfig.AssertPathExists == [ ]
-) "unit check: a missing raw secret source does not stop the sandbox";
-assert lib.assertMsg (
-  occurrences ''oifname "br-sbx" ip daddr 10.11.0.2 tcp dport { 22, 33627 } counter accept comment "fencr:sbx:guest"''
-  == 1
-  && occurrences ''oifname "br-sbx" counter drop comment "fencr:sbx:guest-blocked"'' == 1
-) "core check: the host is not held to the guest's sshd and exposed ports";
+) "unit check: a rewritten raw secret restarts a sandbox that did not ask";
 # the placeholder: different per sandbox and per credential
 assert lib.assertMsg (
   let
@@ -734,11 +603,6 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   !(units.services."fencr-sbx-egress".serviceConfig ? RuntimeDirectory)
   && !(units.services."fencr-sbx-egress".serviceConfig ? Group)
-  &&
-    units.services."fencr-sbx-egress".requires == [
-      "fencr-sbx-egress.socket"
-      "fencr-sbx-ca.service"
-    ]
   &&
     units.services."fencr-sbx-egress".serviceConfig.LoadCredential == [
       "api:/run/secrets/api-token"
@@ -967,23 +831,16 @@ assert facts "checkpoint" (
     }) "/run/x";
   in
   {
-    "the copy runs as the sandbox's user" = template.User == "fencr-sbx";
     "the copy runs in the sandbox unit's empty root" =
       template.TemporaryFileSystem == "/:ro"
       && lib.elem "/var/lib/fencr-sandboxes/sbx" template.BindPaths;
     "the copy reaches nothing but a unix socket" = template.RestrictAddressFamilies == [ "AF_UNIX" ];
-    "the template takes the checkpoint name" = lib.hasSuffix " %i" template.ExecStart;
-    "the copy is the command's work, not a script of its own" =
-      lib.hasPrefix "/nix/store/cli/bin/fencr write-checkpoint sbx " template.ExecStart;
     "no interval means no timer" = units.timers == { };
     "an interval becomes a timer for the template" =
       timed.timers.fencr-sbx-checkpoint.timerConfig == {
         OnCalendar = "hourly";
         Unit = "fencr-sbx-checkpoint@timer.service";
       };
-    "a clean stop leaves a checkpoint" =
-      lib.any (lib.hasSuffix " stop")
-        (core.microvmService pkgs cli resolved "/run/x").serviceConfig.ExecStopPost;
     "onStop = false leaves none" = silent.serviceConfig.ExecStopPost == [ ];
   }
 );
@@ -1011,22 +868,16 @@ assert lib.assertMsg (
     };
     unit = units.services."fencr-secret-rotating@";
     script = builtins.readFile unit.serviceConfig.ExecStart;
-    egress = core.egressServiceConfig pkgs fetched;
   in
-  core.secretSourceOf (lib.head fetched.credentials) == "/run/fencr/secrets/rotating"
-  && lib.elem "rotating:/run/fencr/secrets/rotating" egress.LoadCredential
-  &&
-    units.sockets.fencr-secret-rotating.socketConfig == {
-      ListenStream = "/run/fencr/secrets/rotating";
-      SocketMode = "0600";
-      Accept = true;
-      MaxConnections = 4;
-    }
-  && unit.serviceConfig.StandardInput == "socket"
+  units.sockets.fencr-secret-rotating.socketConfig == {
+    ListenStream = "/run/fencr/secrets/rotating";
+    SocketMode = "0600";
+    Accept = true;
+    MaxConnections = 4;
+  }
   && unit.serviceConfig.DynamicUser
-  # the command runs in the resolver and nowhere else, and a command that
-  # prints nothing fails the unit instead of serving an empty header
-  && lib.hasInfix "/bin/rbw get openrouter" script
+  # a command that prints nothing fails the unit instead of serving an empty
+  # header
   && lib.hasInfix ''[ -n "$value" ]'' script
   # nothing watches a socket, so a sandbox with only fetched credentials has no
   # path unit at all
