@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
+	"time"
 )
 
 // a connection whose first bytes have already been read, so the client
@@ -23,108 +25,54 @@ func (p prefixed) CloseWrite() error {
 	return closer.CloseWrite()
 }
 
-// whole tls records until the client hello is complete, kept for the replay
-func readClientHello(conn net.Conn) ([]byte, string, error) {
-	var raw, handshake []byte
-	want := -1
-	for {
-		header := make([]byte, 5)
-		if _, err := io.ReadFull(conn, header); err != nil {
-			return raw, "", err
-		}
-		if header[0] != 0x16 {
-			return raw, "", errors.New("not a tls handshake")
-		}
-		body := make([]byte, int(header[3])<<8|int(header[4]))
-		if _, err := io.ReadFull(conn, body); err != nil {
-			return raw, "", err
-		}
-		raw = append(raw, header...)
-		raw = append(raw, body...)
-		handshake = append(handshake, body...)
-		if want < 0 && len(handshake) >= 4 {
-			want = 4 + (int(handshake[1])<<16 | int(handshake[2])<<8 | int(handshake[3]))
-		}
-		if want >= 0 && len(handshake) >= want {
-			name, err := serverName(handshake[:want])
-			return raw, name, err
-		}
-		if len(raw) > 65536 {
-			return raw, "", errors.New("client hello too large")
-		}
+// crypto/tls takes at most 64 KiB of handshake and a few empty or warning
+// records; this bounds what it may read in case that changes
+const maxHello = 1 << 17
+
+var errHelloRead = errors.New("client hello read")
+
+// the server name a connection is judged by, read by crypto/tls, the parser
+// that ends a credential's tls, so one parser judges the hello on both
+// paths. everything it read from the guest is returned for the replay
+func readClientHello(conn io.Reader) ([]byte, string, error) {
+	recorded := &helloReader{reader: io.LimitReader(conn, maxHello)}
+	var name string
+	err := tls.Server(recorded, &tls.Config{
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			name = hello.ServerName
+			return nil, errHelloRead
+		},
+	}).Handshake()
+	switch {
+	case !errors.Is(err, errHelloRead):
+		return recorded.raw, "", err
+	case name == "":
+		return recorded.raw, "", errors.New("no server_name")
 	}
+	name, err = hostName([]byte(name))
+	return recorded.raw, name, err
 }
 
-// the server name of a tls client hello, or why there is none
-func serverName(hello []byte) (string, error) {
-	at := 0
-	take := func(n int) ([]byte, error) {
-		if n < 0 || at+n > len(hello) {
-			return nil, errors.New("short hello")
-		}
-		slice := hello[at : at+n]
-		at += n
-		return slice, nil
-	}
-	kind, err := take(1)
-	if err != nil {
-		return "", err
-	}
-	if kind[0] != 0x01 {
-		return "", errors.New("not a client hello")
-	}
-	for _, n := range []int{3, 2, 32} { // length, version, random
-		if _, err := take(n); err != nil {
-			return "", err
-		}
-	}
-	for _, sized := range []int{1, 2, 1} { // session, cipher suites, compression
-		size, err := take(sized)
-		if err != nil {
-			return "", err
-		}
-		length := int(size[0])
-		if sized == 2 {
-			length = int(size[0])<<8 | int(size[1])
-		}
-		if _, err := take(length); err != nil {
-			return "", err
-		}
-	}
-	block, err := take(2)
-	if err != nil {
-		return "", err
-	}
-	extensions := int(block[0])<<8 | int(block[1])
-	for extensions >= 4 {
-		head, err := take(4)
-		if err != nil {
-			return "", err
-		}
-		length := int(head[2])<<8 | int(head[3])
-		extensions -= 4 + length
-		if extensions < 0 {
-			return "", errors.New("short hello")
-		}
-		body, err := take(length)
-		if err != nil {
-			return "", err
-		}
-		if head[0] != 0 || head[1] != 0 {
-			continue
-		}
-		// server_name list: length(2), then entries of type(1) length(2) name
-		if len(body) < 5 || body[2] != 0 {
-			return "", errors.New("server_name is not a host name")
-		}
-		size := int(body[3])<<8 | int(body[4])
-		if len(body) < 5+size {
-			return "", errors.New("short server_name")
-		}
-		return hostName(body[5 : 5+size])
-	}
-	return "", errors.New("no server_name")
+// what crypto/tls sees of the guest: every read is kept, and the alert it
+// sends on a refusal is dropped, since the hello is judged here, not answered
+type helloReader struct {
+	reader io.Reader
+	raw    []byte
 }
+
+func (h *helloReader) Read(b []byte) (int, error) {
+	n, err := h.reader.Read(b)
+	h.raw = append(h.raw, b[:n]...)
+	return n, err
+}
+
+func (h *helloReader) Write(b []byte) (int, error)      { return len(b), nil }
+func (h *helloReader) Close() error                     { return nil }
+func (h *helloReader) LocalAddr() net.Addr              { return nil }
+func (h *helloReader) RemoteAddr() net.Addr             { return nil }
+func (h *helloReader) SetDeadline(time.Time) error      { return nil }
+func (h *helloReader) SetReadDeadline(time.Time) error  { return nil }
+func (h *helloReader) SetWriteDeadline(time.Time) error { return nil }
 
 // the name is echoed into the journal, where a newline would forge a line
 func hostName(raw []byte) (string, error) {

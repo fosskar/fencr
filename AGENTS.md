@@ -63,7 +63,9 @@ configuration, SSH access and the checkpoint commands.
   so `buildGoModule` takes `vendorHash = null`: `dns.go` answers A queries
   with the bridge address for domain grants and relays queries to the host
   stub for `"internet"`; `sni.go` reads the server name from the client
-  hello, `main.go` splices an allowed name onward or terminates TLS for a
+  hello with `crypto/tls`, the parser that also ends a credential's TLS,
+  over a reader that keeps every byte for the replay; `main.go` splices an
+  allowed name onward or terminates TLS for a
   credential's domain using the authority and handler in `credentials.go`
   to inject the header. `nix build .#egress` builds it on its own and runs its tests.
 - `modules/mcp-gateway.nix` wires the optional host gateway in
