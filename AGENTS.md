@@ -189,7 +189,10 @@ configuration, SSH access and the checkpoint commands.
   preset never restricts its api and carries no `allow`; which endpoints a
   sandbox may call is the user's `allow`, not fencr's. One OpenCode key
   reaches Zen and Go, so `opencode` is the one OpenCode preset; a credential
-  named `opencode-go` or `opencode-zen` without a provider throws, naming it. Provider presets using `Authorization`
+  named `opencode-go` or `opencode-zen` without a provider throws, naming it.
+  Its `pathHeaders` send the bare key in `x-api-key` on the `/messages`
+  paths, which ignore `Authorization`; the egress unit drops the header it
+  did not inject, so the guest's placeholder never reaches upstream. Provider presets using `Authorization`
   accept bare API keys and existing `Bearer ` values. Every request is
   logged without its headers, which `fencr status` lists. The guest fetches the authority
   beside its secrets and rebuilds the system trust store at boot in

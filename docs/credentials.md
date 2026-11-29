@@ -47,7 +47,7 @@ A credential's name selects a matching preset automatically. Use
 | `anthropic` | `x-api-key: <key>` | `ANTHROPIC_API_KEY` |
 | `openai` | `Authorization: Bearer <key>` | `OPENAI_API_KEY` |
 | `openrouter` | `Authorization: Bearer <key>` | `OPENROUTER_API_KEY` |
-| `opencode` | `Authorization: Bearer <key>` | `OPENCODE_API_KEY` |
+| `opencode` | `Authorization: Bearer <key>`; `x-api-key: <key>` on `/messages` | `OPENCODE_API_KEY` |
 | `gemini` | `x-goog-api-key: <key>` | `GEMINI_API_KEY` |
 | `github` | `Authorization: Bearer <key>` | `GITHUB_TOKEN` |
 
@@ -63,7 +63,15 @@ endpoints of a provider a sandbox may call. Narrow a credential yourself with
 
 One OpenCode key reaches Zen (`https://opencode.ai/zen/v1`) and Go
 (`https://opencode.ai/zen/go/v1`) alike; the account's subscription and
-balance decide which models answer. The `opencode` preset covers both.
+balance decide which models answer. The `opencode` preset covers both, and
+both of their API shapes: the Anthropic-shaped `/zen/v1/messages` and
+`/zen/go/v1/messages`, and the paths below them, read the key from
+`x-api-key` and ignore `Authorization`, so the proxy sends the key there;
+every other path gets `Authorization: Bearer <key>`. Either way the proxy
+drops whatever the guest put in the other header, so the upstream sees one
+key and never the placeholder. A `secretFile` holding `Bearer <key>` works
+for both. Setting `header` on the credential turns this off; so does a
+credential without the preset, which sends its one header everywhere.
 
 `gemini` uses the native api's header; its
 openai-shaped path under `/v1beta/openai/` wants `Authorization` instead, and

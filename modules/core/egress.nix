@@ -196,11 +196,24 @@ in
       guestEnv = "OPENROUTER_API_KEY";
     };
     # one key reaches zen and go alike; the subscription decides which
-    # models answer
+    # models answer. the anthropic-shaped messages api reads the key from
+    # x-api-key and ignores Authorization
     opencode = {
       upstream = "https://opencode.ai";
       header = "Authorization";
       guestEnv = "OPENCODE_API_KEY";
+      pathHeaders =
+        map
+          (path: {
+            inherit path;
+            header = "x-api-key";
+          })
+          [
+            "/zen/v1/messages"
+            "/zen/v1/messages/*"
+            "/zen/go/v1/messages"
+            "/zen/go/v1/messages/*"
+          ];
     };
     # the native api takes x-goog-api-key; the openai-shaped path under
     # /v1beta/openai/ takes Authorization instead, and a request carrying both
@@ -343,6 +356,16 @@ in
         # pass, which only a credential that asks for it gets
         placeholder = credential.placeholder or "";
         substitute = credential.substitutePlaceholder or false;
+        # a preset's, unless the credential names a header of its own
+        pathHeaders =
+          let
+            provider = credential.provider or null;
+            preset = if provider == null then { } else core.providers.${provider};
+          in
+          if preset ? pathHeaders && lib.toLower credential.header == lib.toLower preset.header then
+            preset.pathHeaders
+          else
+            [ ];
         allow = map (rule: {
           inherit (rule) methods;
           path = if rule.path == null then "" else rule.path;

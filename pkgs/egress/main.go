@@ -143,6 +143,11 @@ func load(path string) (*config, error) {
 				return nil, fmt.Errorf("%s: credential %q has no %s", path, c.Name, field.name)
 			}
 		}
+		for _, entry := range c.PathHeaders {
+			if entry.Path == "" || entry.Header == "" {
+				return nil, fmt.Errorf("%s: credential %q has a path header without a path or a header", path, c.Name)
+			}
+		}
 	}
 	return cfg, nil
 }

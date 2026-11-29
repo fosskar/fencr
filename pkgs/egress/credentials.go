@@ -35,6 +35,8 @@ type credential struct {
 	Placeholder string `json:"placeholder"`
 	Substitute  bool   `json:"substitute"`
 	Allow       []rule `json:"allow"`
+	// paths where the api reads the key alone from another header
+	PathHeaders []pathHeader `json:"pathHeaders"`
 
 	// everything below is fixed by the configuration and the credentials
 	// systemd delivered at start, so it is derived once in prepare()
@@ -45,6 +47,13 @@ type credential struct {
 type rule struct {
 	Methods []string `json:"methods"`
 	Path    string   `json:"path"`
+
+	pattern *regexp.Regexp
+}
+
+type pathHeader struct {
+	Path   string `json:"path"`
+	Header string `json:"header"`
 
 	pattern *regexp.Regexp
 }
@@ -68,7 +77,24 @@ func prepare(c *credential) error {
 			c.Allow[at].pattern = pathPattern(c.Allow[at].Path)
 		}
 	}
+	for at := range c.PathHeaders {
+		c.PathHeaders[at].pattern = pathPattern(c.PathHeaders[at].Path)
+	}
 	return nil
+}
+
+// the header and value a request to path carries, judged on the path as
+// sent, like an allow entry
+func (c *credential) injection(path string) (string, string) {
+	for _, entry := range c.PathHeaders {
+		if entry.pattern.MatchString(path) {
+			return entry.Header, secretOf(c.value)
+		}
+	}
+	if c.Bearer && !strings.HasPrefix(strings.ToLower(c.value), "bearer ") {
+		return c.Header, "Bearer " + c.value
+	}
+	return c.Header, c.value
 }
 
 // every request here holds an upstream connection and possibly a buffered
@@ -140,12 +166,13 @@ func handler(byDomain map[string][]*credential) http.Handler {
 			refuse(http.StatusForbidden, "fencr: request not allowed for any credential")
 			return
 		}
+		header, headerValue := c.injection(r.URL.Path)
 		if err := substitute(r, c, c.value); err != nil {
 			log.Printf("fencr: %s: %v", c.Name, err)
 			refuse(http.StatusBadGateway, "fencr: the request body could not be read")
 			return
 		}
-		forward(c, uri, w, r)
+		forward(c, uri, header, headerValue, w, r)
 	})
 }
 
@@ -285,7 +312,7 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func forward(c *credential, uri string, w http.ResponseWriter, r *http.Request) {
+func forward(c *credential, uri, header, headerValue string, w http.ResponseWriter, r *http.Request) {
 	value, upstream := c.value, c.upstream
 	secret := secretOf(value)
 	status := http.StatusBadGateway
@@ -310,11 +337,13 @@ func forward(c *credential, uri string, w http.ResponseWriter, r *http.Request) 
 			// the clear: a guest asking for gzip would get the value back
 			// inside what the scrub cannot read
 			p.Out.Header.Del("Accept-Encoding")
-			headerValue := value
-			if c.Bearer && !strings.HasPrefix(strings.ToLower(value), "bearer ") {
-				headerValue = "Bearer " + value
+			// the guest's client puts its placeholder in whichever of these it
+			// knows, and none but the injected one may reach the upstream
+			p.Out.Header.Del(c.Header)
+			for _, entry := range c.PathHeaders {
+				p.Out.Header.Del(entry.Header)
 			}
-			p.Out.Header.Set(c.Header, headerValue)
+			p.Out.Header.Set(header, headerValue)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			status = resp.StatusCode

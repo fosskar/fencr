@@ -14,7 +14,8 @@ const rendered = `{"bridge":"10.11.0.1","dnsPort":33053,"tlsPort":33443,"resolve
 	`"domains":["allowed.test"],"denied":[],"credentials":[{"name":"api","domain":"api.test",` +
 	`"upstream":"http://127.0.0.1:8765","header":"Authorization","bearer":true,"placeholder":"",` +
 	`"substitute":false,` +
-	`"allow":[{"methods":["GET"],"path":"/"}]}]}`
+	`"allow":[{"methods":["GET"],"path":"/"}],` +
+	`"pathHeaders":[{"path":"/v1/messages","header":"x-api-key"}]}]}`
 
 func write(t *testing.T, text string) string {
 	t.Helper()
@@ -43,6 +44,7 @@ func TestADriftedConfigIsRefused(t *testing.T) {
 		{"no bridge", strings.Replace(rendered, `"10.11.0.1"`, `""`, 1), "is not an address"},
 		{"port zero", strings.Replace(rendered, `33053`, `0`, 1), "is not a port"},
 		{"credential without a header", strings.Replace(rendered, `"Authorization"`, `""`, 1), "has no header"},
+		{"path header without a header", strings.Replace(rendered, `"x-api-key"`, `""`, 1), "path header without"},
 		{"no blocked ranges", strings.Replace(rendered, `"10.11.0.0/26"`, ``, 1), "no blocked ranges"},
 		{"blocked is not a network", strings.Replace(rendered, `10.11.0.0/26`, `10.11.0.1`, 1), "is not a network"},
 		{"private is not a network", strings.Replace(rendered, `"fc00::/7"`, `"fc00::"`, 1), "is not a network"},

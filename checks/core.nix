@@ -837,6 +837,7 @@ assert lib.assertMsg (
       substitute = false;
       bearer = false;
       allow = [ ];
+      pathHeaders = [ ];
     }
   && (lib.last config.credentials).header == "x-key"
   && !lib.hasInfix "secret" (core.egressConfig resolved)
@@ -972,6 +973,45 @@ assert lib.assertMsg (
   && !(bearerFor "openai" "X-Custom")
   && !(bearerFor null "Authorization")
 ) "core check: provider header formatting drifted";
+# opencode's messages api takes x-api-key; a header the credential names
+# itself replaces the preset's choice
+assert lib.assertMsg (
+  let
+    pathHeadersFor =
+      provider: header:
+      (lib.head
+        (builtins.fromJSON (
+          core.egressConfig (
+            resolved
+            // {
+              credentials = [ ((lib.head resolved.credentials) // { inherit provider header; }) ];
+            }
+          )
+        )).credentials
+      ).pathHeaders;
+  in
+  pathHeadersFor "opencode" "Authorization" == [
+    {
+      path = "/zen/v1/messages";
+      header = "x-api-key";
+    }
+    {
+      path = "/zen/v1/messages/*";
+      header = "x-api-key";
+    }
+    {
+      path = "/zen/go/v1/messages";
+      header = "x-api-key";
+    }
+    {
+      path = "/zen/go/v1/messages/*";
+      header = "x-api-key";
+    }
+  ]
+  && pathHeadersFor "opencode" "X-Custom" == [ ]
+  && pathHeadersFor "openai" "Authorization" == [ ]
+  && pathHeadersFor null "Authorization" == [ ]
+) "core check: opencode's messages header drifted";
 # allow entries reach the proxy as methods and a path; "*" on either side
 # means no condition
 assert lib.assertMsg (

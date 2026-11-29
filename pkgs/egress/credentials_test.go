@@ -138,6 +138,59 @@ func TestCredentialHeaderFormatting(t *testing.T) {
 	}
 }
 
+// opencode's anthropic-shaped messages api reads x-api-key and ignores
+// Authorization; the rest of its api reads Authorization. whichever header
+// the guest's client filled, the placeholder must not reach the upstream
+func TestAPathHeaderCarriesTheKeyAlone(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", directory)
+	// the scrub would turn an echo of the key back into the placeholder, so
+	// the upstream keeps what it received instead of answering with it
+	var received http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Header.Clone()
+	}))
+	defer upstream.Close()
+	for _, stored := range []string{"api-key\n", "Bearer api-key\n"} {
+		if err := os.WriteFile(filepath.Join(directory, "opencode"), []byte(stored), 0600); err != nil {
+			t.Fatal(err)
+		}
+		proxy := handler(map[string][]*credential{"opencode.ai": prepared(t, &credential{
+			Name: "opencode", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Placeholder: "fencr-placeholder",
+			PathHeaders: []pathHeader{{Path: "/zen/v1/messages", Header: "x-api-key"}, {Path: "/zen/go/v1/messages", Header: "x-api-key"}},
+		})})
+		for _, test := range []struct{ path, authorization, key string }{
+			{"/zen/go/v1/messages", "", "api-key"},
+			{"/zen/v1/messages?beta=true", "", "api-key"},
+			{"/zen/go/v1/chat/completions", "Bearer api-key", ""},
+			{"/zen/go/v1/messagesx", "Bearer api-key", ""},
+		} {
+			for _, sent := range []map[string]string{
+				{},
+				{"x-api-key": "fencr-placeholder"},
+				{"Authorization": "Bearer fencr-placeholder"},
+				{"x-api-key": "fencr-placeholder", "Authorization": "Bearer fencr-placeholder"},
+			} {
+				request := httptest.NewRequest(http.MethodPost, "https://opencode.ai"+test.path, nil)
+				for name, value := range sent {
+					request.Header.Set(name, value)
+				}
+				received = nil
+				response := httptest.NewRecorder()
+				proxy.ServeHTTP(response, request)
+				if response.Code != http.StatusOK || received == nil {
+					t.Fatalf("%q, %s, sent %v: got status %d", stored, test.path, sent, response.Code)
+				}
+				for name, want := range map[string]string{"Authorization": test.authorization, "x-api-key": test.key} {
+					if got := strings.Join(received.Values(name), ","); got != want {
+						t.Errorf("%q, %s, sent %v: %s %q, want %q", stored, test.path, sent, name, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 // the placeholder rides in the uri, and the journal is the one place the
 // substituted value must not land
 func TestTheAccessLogCarriesThePlaceholder(t *testing.T) {
