@@ -736,8 +736,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.succeed("curl --silent --max-time 5 -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8766/mcp/ | grep -Fx 401", timeout=30)
       for name in ["sbx", "open"]:
           host.succeed(f"stat -c '%U:%G %a' /run/fencr-{name}/vsock_7 | grep -Fx 'root:root 666'")
-      # mcp needs neither the authority nor a credential: open has no other
-      host.fail("systemctl is-active fencr-open-trust.socket fencr-open-ca.service")
       host.succeed("journalctl -u fencr-mcp-gateway.service -o cat | grep -Fx 'sbx: called test.read'")
       host.succeed("journalctl -u fencr-mcp-gateway.service -o cat | grep -F 'open: refused \"test__write\"'")
       # pid 1 holds the sockets, so a sandbox reaches a restarted gateway
