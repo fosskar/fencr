@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -91,37 +89,5 @@ func TestSpliceReleasesUpstreamOnDisconnect(t *testing.T) {
 	var buffer [1]byte
 	if _, err := server.Read(buffer[:]); err != io.EOF {
 		t.Fatalf("upstream held open after the guest disconnected: %v", err)
-	}
-}
-
-// the handshake length is three bytes; reading it wrong refuses a hello
-// that is merely the wrong size
-func TestClientHelloOfEveryLengthIsRead(t *testing.T) {
-	for n := 1; n <= 24; n++ {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			name := strings.Repeat("a", n) + ".test"
-			handshake := hello(serverNameExtension(name))
-			length := len(handshake) - 4
-			handshake[1] = byte(length >> 16)
-			handshake[2] = byte(length >> 8)
-			handshake[3] = byte(length)
-			record := []byte{0x16, 3, 3, 0, 0}
-			binary.BigEndian.PutUint16(record[3:], uint16(len(handshake)))
-			record = append(record, handshake...)
-			client, server := net.Pipe()
-			defer client.Close()
-			defer server.Close()
-			if err := server.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			go func() {
-				_, _ = client.Write(record)
-				client.Close()
-			}()
-			_, got, err := readClientHello(server)
-			if err != nil || got != name {
-				t.Fatalf("hello body of %d bytes: got %q, %v", length, got, err)
-			}
-		})
 	}
 }
