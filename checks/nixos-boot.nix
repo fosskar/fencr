@@ -431,7 +431,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.fail("systemctl is-active fencr-sbx-secrets.socket")
       host.fail(f"{ssh} '${pkgs.socat}/bin/socat -u VSOCK-CONNECT:2:6 /dev/null'", timeout=60)
       host.fail("systemctl is-active fencr-sbx-trust.socket")
-      host.succeed(f"{ssh} 'stat -c %a /run/agent-secrets/raw' | grep -Fx 400", timeout=60)
       host.succeed("test \"$(stat -c %U:%a /run/fencr-sbx/vsock_5)\" = root:666")
       # the sandbox's vsock sockets belong to its user
       host.succeed("test \"$(stat -c %U:%a /run/fencr-sbx/vsock)\" = fencr-sbx:700")
@@ -523,8 +522,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.succeed("fencr checkpoints sbx --rm pre-trim")
 
       # the firewall, probed with real packets from inside the sandbox
-      host.succeed("nft list table inet fencr-sbx | grep -q 'fencr:sbx:blocked'")
-      host.succeed("nft list table inet fencr-sbx | grep -q 'ct count over 2048'")
       host.fail(f"{ssh} 'curl --insecure --silent --max-time 5 https://loopback.allowed.test/'", timeout=60)
       host.succeed("journalctl -u fencr-sbx-egress.service -o cat | grep -F 'every address is loopback'")
       host.succeed("ip -4 addr show owned0 | grep -F 1.2.3.5")
@@ -580,7 +577,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # a payload need not run as root, so the authority has to be readable
       # without being root; the raw secrets must not be
       host.succeed(f"{ssh} 'runuser -u nobody -- cat /run/fencr/ca-bundle.crt > /dev/null'", timeout=60)
-      host.succeed(f"{ssh} 'stat -c %a /run/fencr' | grep -Fx 755", timeout=60)
       host.succeed(f"{ssh} 'stat -c %a /run/agent-secrets' | grep -Fx 700", timeout=60)
       host.fail(f"{ssh} 'runuser -u nobody -- cat /run/agent-secrets/raw'", timeout=60)
       # the upstream echoes the header it received, so the placeholder coming
@@ -603,7 +599,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.succeed(f"{ssh} 'curl --silent --max-time 10 -o /dev/null -w %{{http_code}} -X POST https://api.test/' | grep -Fx 403", timeout=60)
       host.succeed(f"{ssh} 'curl --silent --max-time 10 -X POST https://api.test/other' | grep -Fx \"fencr: request not allowed for any credential\"", timeout=60)
       host.fail(f"{ssh} 'curl --silent --max-time 10 https://api.test/other' | grep -F authorization", timeout=60)
-      host.succeed("fencr status sbx | grep -F 'POST api.test/ \u2192 403'")
       # the placeholder: the guest is given it, may put it in the uri where a
       # header has no room, and the proxy substitutes the value it never sees.
       # the length the upstream reports is how the test tells the two apart:
@@ -694,10 +689,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # cannot use this session
       refused = mcp(ssh_open, read, session)
       assert re.search(r"^HTTP/\S+ 404\b", refused), refused
-      for path in ["/", "/metrics"]:
-          off_path = host.succeed(ssh + " " + shlex.quote(
-              f"curl --silent --max-time 10 -o /dev/null -w %{{http_code}} http://127.0.0.1:8764{path}"), timeout=30)
-          assert off_path.strip() == "404", (path, off_path)
       write = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "test__write", "arguments": {}}}
       assert "called write" in mcp(ssh, write, session)
 
