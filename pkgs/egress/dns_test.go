@@ -370,8 +370,8 @@ func TestAAAAIsAnsweredEmpty(t *testing.T) {
 	if empty == nil || empty[3]&0x0f != 0 || binary.BigEndian.Uint16(empty[6:]) != 0 || empty[0] != 0x12 {
 		t.Fatalf("got %x", empty)
 	}
-	if asksAAAA(dnsQuery("overlay.test", 1)) || !asksAAAA(query) {
-		t.Fatal("asksAAAA misreads the question type")
+	if answeredEmpty(dnsQuery("overlay.test", 1)) || !answeredEmpty(query) {
+		t.Fatal("answeredEmpty misreads the question type")
 	}
 	client, accept := dnsRelayPair(t)
 	if err := writeMessage(client, query); err != nil {
@@ -384,5 +384,112 @@ func TestAAAAIsAnsweredEmpty(t *testing.T) {
 	if server, err := accept(); err == nil {
 		server.Close()
 		t.Fatal("an AAAA query reached the resolver")
+	}
+}
+
+// an SVCB or HTTPS record with one address hint: priority 1, target ".",
+// ipv4hint or ipv6hint
+func hinted(address net.IP) []byte {
+	key, value := uint16(6), address.To16()
+	if address.To4() != nil {
+		key, value = 4, address.To4()
+	}
+	data := []byte{0, 1, 0}
+	data = binary.BigEndian.AppendUint16(data, key)
+	data = binary.BigEndian.AppendUint16(data, uint16(len(value)))
+	return append(data, value...)
+}
+
+// every record type whose data holds an address or a prefix the screen
+// would have to read one by one
+func TestRecordsCarryingAddressesAreRefused(t *testing.T) {
+	lan := net.IPv4(192, 168, 20, 1).To4()
+	for _, test := range []struct {
+		name string
+		kind uint16
+		data []byte
+	}{
+		{"https ipv4hint", 65, hinted(lan)},
+		{"https ipv4hint public", 65, hinted(net.IPv4(93, 184, 216, 34))},
+		{"svcb ipv6hint", 64, hinted(net.ParseIP("fdde::1"))},
+		{"wks", 11, append(append([]byte(nil), lan...), 6, 0x40)},
+		{"a6", 38, append([]byte{0}, net.ParseIP("fdde::1")...)},
+		{"apl", 42, []byte{0, 1, 16, 2, 192, 168}},
+		{"ipseckey", 45, append([]byte{10, 1, 0}, lan...)},
+		{"l32", 105, append([]byte{0, 10}, lan...)},
+		{"l64", 106, []byte{0, 10, 0xfd, 0xde, 0, 0, 0, 0, 0, 0}},
+		{"amtrelay", 260, append([]byte{0, 1}, lan...)},
+		// a parser that reads the first four bytes would see the lan address
+		{"an A of eight bytes", 1, append(append([]byte(nil), lan...), 1, 1, 1, 1)},
+		{"an AAAA of four bytes", 28, lan},
+	} {
+		query := dnsQuery("hints.test", test.kind)
+		if !refused(screened(query, dnsAnswer(query, test.kind, test.data), rules)) {
+			t.Errorf("%s: passed", test.name)
+		}
+	}
+	// a public A answer with a private hint beside it, in the additional section
+	query := dnsQuery("public.test", 1)
+	answer := dnsAnswer(query, 1, net.IPv4(93, 184, 216, 34).To4())
+	answer[11] = 1
+	answer = append(answer, 0xc0, 0x0c, 0, 65, 0, 1, 0, 0, 0, 30)
+	answer = binary.BigEndian.AppendUint16(answer, uint16(len(hinted(lan))))
+	answer = append(answer, hinted(lan)...)
+	if !refused(screened(query, answer, rules)) {
+		t.Error("a hint in the additional section passed")
+	}
+}
+
+// a query for SVCB or HTTPS is answered empty over either road, without
+// asking, and a client falls back to its A record; a domain grant never asks
+func TestHintQueriesAreAnsweredEmpty(t *testing.T) {
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	// nothing listens there: a relayed query gets no answer at all
+	go forwardDNS(relay, "127.0.0.1:1", rules, newBucket())
+	udp, err := net.Dial("udp", relay.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	empty := func(road string, answer []byte) {
+		t.Helper()
+		if len(answer) < 12 || answer[3]&0x0f != 0 || binary.BigEndian.Uint16(answer[6:]) != 0 || answer[0] != 0x12 {
+			t.Errorf("%s: got %x", road, answer)
+		}
+	}
+	for _, kind := range []uint16{64, 65} {
+		query := dnsQuery("hints.test", kind)
+		if _, err := udp.Write(query); err != nil {
+			t.Fatal(err)
+		}
+		if err := udp.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		reply := make([]byte, 512)
+		n, err := udp.Read(reply)
+		if err != nil {
+			t.Fatalf("udp, type %d: %v", kind, err)
+		}
+		empty("udp", reply[:n])
+
+		client, accept := dnsRelayPair(t)
+		if err := writeMessage(client, query); err != nil {
+			t.Fatal(err)
+		}
+		answer, err := readMessage(client)
+		if err != nil {
+			t.Fatalf("tcp, type %d: %v", kind, err)
+		}
+		empty("tcp", answer)
+		if server, err := accept(); err == nil {
+			server.Close()
+			t.Fatalf("a query of type %d reached the resolver", kind)
+		}
+
+		empty("domain grant", answerA(query, net.IPv4(10, 11, 0, 1)))
 	}
 }

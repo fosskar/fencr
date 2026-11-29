@@ -121,7 +121,7 @@ func forwardDNS(conn net.PacketConn, resolver string, rules *screen, limit *buck
 }
 
 func relayQuery(conn net.PacketConn, peer net.Addr, query []byte, resolver string, rules *screen) {
-	if asksAAAA(query) {
+	if answeredEmpty(query) {
 		if empty := noAddress(query); empty != nil {
 			_, _ = conn.WriteTo(empty, peer)
 		}
@@ -219,7 +219,7 @@ func relayStream(guest io.ReadWriter, resolver string, rules *screen, limit *buc
 			}
 			continue
 		}
-		if asksAAAA(query) {
+		if answeredEmpty(query) {
 			empty := noAddress(query)
 			if empty == nil || writeMessage(guest, empty) != nil {
 				return
@@ -275,7 +275,8 @@ func writeMessage(conn io.Writer, message []byte) error {
 }
 
 // the reply unless it names an address in a special-use range; then, or
-// when it cannot be read, a refusal. whether the name exists still shows
+// when it cannot be read or holds an address it does not read, a refusal.
+// whether the name exists still shows
 func screened(query, reply []byte, rules *screen) []byte {
 	if addresses, ok := answerAddresses(reply); ok {
 		for _, address := range addresses {
@@ -286,7 +287,7 @@ func screened(query, reply []byte, rules *screen) []byte {
 		}
 		return reply
 	}
-	log.Printf("dns: %s refused: its answer cannot be read", questionName(query))
+	log.Printf("dns: %s refused: its answer cannot be screened", questionName(query))
 	return refusal(query)
 }
 
@@ -295,13 +296,20 @@ func refusal(query []byte) []byte { return bare(query, 5) }
 
 // the guest has no ipv6: the bridge drops it. an AAAA answer could only
 // tell it the host's overlay names, so every one is answered empty, which
-// sends a client to its A record
+// sends a client to its A record. an SVCB or HTTPS answer carries address
+// hints, and a client without one uses its A record too
 func noAddress(query []byte) []byte { return bare(query, 0) }
 
-func asksAAAA(query []byte) bool {
+func answeredEmpty(query []byte) bool {
 	end := questionEnd(query)
-	return len(query) >= 12 && end >= 0 && end+4 <= len(query) &&
-		binary.BigEndian.Uint16(query[end:]) == 28
+	if len(query) < 12 || end < 0 || end+4 > len(query) {
+		return false
+	}
+	switch binary.BigEndian.Uint16(query[end:]) {
+	case 28, 64, 65:
+		return true
+	}
+	return false
 }
 
 // the guest's own id and question with the given rcode, nothing else
@@ -364,6 +372,9 @@ func withinPrefixes(prefixes []netip.Prefix, address netip.Addr) bool {
 }
 
 // every A and AAAA in every section; false when the message does not parse
+// or holds an A or AAAA of the wrong length, or a record whose data carries
+// an address or prefix: WKS, A6, APL, IPSECKEY, SVCB, HTTPS, L32, L64,
+// AMTRELAY
 func answerAddresses(message []byte) ([]netip.Addr, bool) {
 	if len(message) < 12 {
 		return nil, false
@@ -393,6 +404,9 @@ func answerAddresses(message []byte) ([]netip.Addr, bool) {
 		case kind == 1 && length == net.IPv4len, kind == 28 && length == net.IPv6len:
 			address, _ := netip.AddrFromSlice(message[data : data+length])
 			addresses = append(addresses, address)
+		case kind == 1, kind == 28, kind == 11, kind == 38, kind == 42, kind == 45,
+			kind == 64, kind == 65, kind == 105, kind == 106, kind == 260:
+			return nil, false
 		}
 		at = data + length
 	}
