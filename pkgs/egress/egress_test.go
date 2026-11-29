@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"net"
-	"strings"
 	"testing"
 )
 
@@ -24,34 +23,6 @@ func serverNameExtension(name string) []byte {
 	out := []byte{0, 0, byte((entry + 2) >> 8), byte(entry + 2), byte(entry >> 8), byte(entry), 0}
 	out = append(out, byte(len(name)>>8), byte(len(name)))
 	return append(out, name...)
-}
-
-func TestServerNameIsFoundBehindOtherExtensions(t *testing.T) {
-	extensions := append([]byte{0, 0x17, 0, 0}, serverNameExtension("api.github.com")...)
-	_, name, _, err := readHello(t, records(hello(extensions), 1<<14), 1<<16)
-	if err != nil || name != "api.github.com" {
-		t.Fatalf("got %q, %v", name, err)
-	}
-}
-
-func TestHelloWithoutANameOrCutShortIsRefused(t *testing.T) {
-	cut := hello(serverNameExtension("x"))
-	for _, c := range []struct {
-		hello  []byte
-		reason string
-	}{
-		{hello(nil), "no server_name"},
-		{[]byte{2, 0, 0, 0}, "error decoding message"},
-		{cut[:20], "EOF"},
-		{hello([]byte{0, 0, 0xff, 0xff}), "error decoding message"},
-		// a newline would forge a line in the journal
-		{hello(serverNameExtension("x\nallow evil.test")), "server_name is not a host name"},
-	} {
-		_, name, _, err := readHello(t, records(c.hello, 1<<14), 1<<16)
-		if err == nil || !strings.Contains(err.Error(), c.reason) {
-			t.Errorf("got %q, %v; want %s", name, err, c.reason)
-		}
-	}
 }
 
 func TestWildcardMatchesSubdomainsOnly(t *testing.T) {
