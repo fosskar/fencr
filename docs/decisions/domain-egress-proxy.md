@@ -211,3 +211,27 @@ beside the host name, which `crypto/tls` skips.
 An encrypted client hello is judged by the outer hello's public name, as
 it was before; the limit above stating that such a connection has no name
 was wrong.
+
+## 2026-11-29: the screen reads every record that can carry an address
+
+The relay screened A and AAAA records and nothing else. An HTTPS or SVCB
+record carries `ipv4hint` and `ipv6hint`, so a guest asking for the HTTPS
+record of a name in the host's split DNS learned the private address the
+A screen would have refused. A test showed it passing.
+
+A query for SVCB or HTTPS is now answered empty without asking, as AAAA
+already was, and a client uses its A record. A relayed answer holding a
+record whose data carries an address or a prefix the screen does not read
+is refused whole, in any section: WKS, A6, APL, IPSECKEY, SVCB, HTTPS,
+L32, L64 and AMTRELAY. So is an A or AAAA of the wrong length, which the
+screen skipped while a parser reading its first bytes would not. Refusing
+is the shape the A screen already has; parsing each format for its
+addresses would be more parser where the inputs are chosen upstream.
+
+Checked and left alone: an ANY answer is made of these same types and is
+screened by them; names in CNAME, PTR, SRV, MX and the like are names, not
+addresses, and resolve through the screen; TXT is free text. EUI48 and
+EUI64 carry hardware addresses, not IP addresses. The options of an OPT
+record are not read; whether resolved's stub ever answers with a client
+subnet option, which carries a prefix, was not checked. A domain grant
+never relays: every answer is built from the guest's own query.
