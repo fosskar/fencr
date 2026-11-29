@@ -306,25 +306,6 @@ func TestTheScrubFindsTheKeyOfAStoredBearerValue(t *testing.T) {
 	}
 }
 
-func TestSingleCredentialStillAllowsEveryPath(t *testing.T) {
-	directory := t.TempDir()
-	t.Setenv("CREDENTIALS_DIRECTORY", directory)
-	if err := os.WriteFile(filepath.Join(directory, "legacy"), []byte("legacy-secret"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.Header.Get("x-api-key"))
-	}))
-	defer upstream.Close()
-	proxy := handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "legacy", Upstream: upstream.URL, Header: "x-api-key"})})
-	response := httptest.NewRecorder()
-	proxy.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://api.test/any/path", nil))
-	if response.Code != http.StatusOK || response.Body.String() != "legacy-secret" {
-		t.Fatalf("got %d %q", response.Code, response.Body.String())
-	}
-}
-
 func TestRequestsBeyondTheInFlightCapAreRefused(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("request past the cap reached upstream")

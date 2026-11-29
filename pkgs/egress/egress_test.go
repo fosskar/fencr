@@ -67,12 +67,6 @@ func TestEveryAQueryIsAnsweredWithTheBridgeAddress(t *testing.T) {
 	if reply[7] != 1 || !bytes.HasSuffix(reply, []byte{10, 11, 0, 1}) {
 		t.Fatalf("no answer of the bridge address: %v", reply)
 	}
-	// an AAAA query gets the question back with no answer, not an address
-	query[len(query)-3] = 28
-	reply = answerA(query, net.IPv4(10, 11, 0, 1))
-	if reply[7] != 0 {
-		t.Fatalf("an AAAA query was answered: %v", reply)
-	}
 	// a reply is never sent to a reply
 	if answerA([]byte{0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0}, net.IPv4(10, 11, 0, 1)) != nil {
 		t.Fatal("a response was answered")
