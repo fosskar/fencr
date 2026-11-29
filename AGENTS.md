@@ -91,7 +91,7 @@ configuration, SSH access and the checkpoint commands.
   each sandbox gets `/run/fencr-mcp/<server>/<sandbox>.sock` and
   `fencr-mcp-backend-<server>-<sandbox>@.service`, a copy of the shared
   template's `environment`, `path` and `serviceConfig` plus its own
-  `LoadCredential`, and the gateway picks it by principal (`backend_sockets`). Its `Sessions` keeps a backend session open for a
+  `LoadCredential`, and the gateway picks it by principal (`backend_sockets`). Its `sessions` keeps a backend session open for a
   30-second idle window, keyed by principal and backend, never by backend
   alone: a sandbox reuses only what it opened itself. A backend no `allow`
   pattern of a principal can reach is never opened for it (`reachable`).
