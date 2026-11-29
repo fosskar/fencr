@@ -69,7 +69,11 @@ let
     builtins.replaceStrings
       [ " counter " " limit rate 5/second log " ]
       [ " counter packets 3 bytes 300 " " limit rate 5/second burst 5 packets log " ]
-      (lib.concatStrings (lib.mapAttrsToList (_: table: table.content) (core.firewallOf instance)))
+      (
+        lib.concatStrings (
+          lib.mapAttrsToList (_: table: table.content) (core.firewallOf instance // core.firewallOf open)
+        )
+      )
   );
   nft = pkgs.writeShellScriptBin "nft" ''
     cat ${ruleset}
@@ -201,9 +205,9 @@ pkgs.runCommand "fencr-cli-check" { } ''
   ${cli}/bin/fencr status sealed > actual
   test "$(grep -c '^  denied$' actual)" = 2
   ${cli}/bin/fencr status open > actual
-  grep -Fx '  · public IPv4 internet and DNS (special-use ranges excluded)  unused' actual
-  grep -Fx '  · host TCP 8080                             unused' actual
-  grep -Fx '  · 192.168.20.0/24 TCP 1234                  unused' actual
+  grep -Fx '  ✓ public IPv4 internet and DNS (special-use ranges excluded)  3 packets' actual
+  grep -Fx '  ✓ host TCP 8080                             3 packets' actual
+  grep -Fx '  ✓ 192.168.20.0/24 TCP 1234                  3 packets' actual
   grep -Fx '  none' actual
   # no state directory here, so there is nothing to list and a restore of an
   # unknown name must stop nothing
