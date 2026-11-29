@@ -122,6 +122,10 @@ configuration, SSH access and the checkpoint commands.
   as a read-only store image at `/nix/store`, not
   a host store share. The state drive uses Firecracker's `Writeback` cache, so
   guest flushes reach the host disk; the runner's default would lose them.
+  With `discard`, the default, the state drive runs on Firecracker's `Sync`
+  engine with `discard = true`, so the guest's `fstrim.timer` (nixpkgs'
+  default) punches holes in the image; `discard = false` keeps the
+  runner's `Async`. The read-only store drive never takes discard.
   Copies of the image live in `checkpoints/` beside it, taken after a
   clean stop when `checkpoints.onStop` is enabled (the default), by
   `fencr checkpoint` and by an optional timer, always with
@@ -249,7 +253,8 @@ configuration, SSH access and the checkpoint commands.
   button (port 4), which reboots, because Firecracker exits on CPU reset.
 - Beyond `cpuQuota` and `memoryMax`: `diskBandwidth` and `networkBandwidth`
   are Firecracker's token buckets on the state drive and the tap, unset by
-  default; `maxConnections` is a `ct count` rule in the sandbox's forward and input
+  default; discards are not metered by `diskBandwidth`, which sets only a
+  byte bucket; `maxConnections` is a `ct count` rule in the sandbox's forward and input
   chains, 2048 by default, counted per chain. A host with a swap partition and
   no `randomEncryption` draws a warning: guest memory is the hypervisor's
   memory.
@@ -302,7 +307,8 @@ nix flake check
   persistent state, the hypervisor's empty root, ingress, denied traffic,
   domain egress with a deny entry, credential injection with `allow`
   entries and the access log, the guest seeing the placeholder rather than the
-  value in an echoed response, checkpoints and restore, and a clean stop.
+  value in an echoed response, checkpoints and restore, a trim that
+  shrinks the image but not a checkpoint, and a clean stop.
   It also checks MCP tool filtering, session isolation, a stdio backend's
   process per sandbox and its lack of access to the gateway's credentials,
   the per-sandbox vsock sockets, the gateway's call log, a gateway restart,

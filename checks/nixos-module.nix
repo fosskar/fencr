@@ -182,6 +182,26 @@ in
       message = "nixos module check: the guest's drives drifted from the runner's";
     }
     {
+      # firecracker refuses discard on Async and on a read-only drive
+      assertion =
+        let
+          sbx = guestConfig.microvm.firecracker.extraConfig.drives;
+          sealed = config.fencr.guestSystems.sealed.config.microvm.firecracker.extraConfig.drives;
+          runner = guestConfig.microvm.firecracker.driveIoEngine;
+        in
+        (lib.last sbx).io_engine == "Sync"
+        && (lib.last sbx).discard
+        && (lib.last sealed).io_engine == runner
+        && !(lib.last sealed ? discard)
+        && lib.all (store: store.is_read_only && store.io_engine == runner && !(store ? discard)) [
+          (lib.head sbx)
+          (lib.head sealed)
+        ]
+        # nixpkgs' default, which trims the image weekly
+        && guestConfig.services.fstrim.enable;
+      message = "nixos module check: discard on the state drive drifted";
+    }
+    {
       assertion =
         system != "x86_64-linux"
         ||
@@ -320,6 +340,7 @@ in
     ];
     diskBandwidth = 200;
     networkBandwidth = 50;
+    discard = false;
   };
 
   system.stateVersion = "25.11";

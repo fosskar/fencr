@@ -505,6 +505,23 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # a reserved name is the unit's error, relayed by the command
       host.fail("fencr checkpoint sbx stop-now")
 
+      # a trim punches holes in the image; the checkpoint keeps its blocks.
+      # btrfs counts blocks per file, so the drop shows despite shared extents
+      host.succeed(f"{ssh} 'test $(cat /sys/block/vdb/queue/discard_max_bytes) -gt 0'", timeout=60)
+      trimmed = host.succeed(f"{ssh} 'head -c 64M /dev/urandom > ~/fencr-trim && sync && sha256sum ~/fencr-trim'", timeout=60).split()[0]
+      host.succeed("fencr checkpoint sbx pre-trim")
+      blocks = "stat -c %b /var/lib/fencr-sandboxes/sbx/state.img /var/lib/fencr-sandboxes/sbx/checkpoints/pre-trim.img"
+      image, copy = map(int, host.succeed(blocks).split())
+      # ext4 returns freed blocks to the bitmap at the journal commit
+      host.succeed(f"{ssh} 'rm ~/fencr-trim && sync && fstrim -v /'", timeout=120)
+      trimmed_image, trimmed_copy = map(int, host.succeed(blocks).split())
+      assert trimmed_image < image, (image, trimmed_image)
+      assert trimmed_copy == copy, (copy, trimmed_copy)
+      host.succeed(f"{ssh} 'systemctl start fstrim.service'", timeout=120)
+      host.succeed("fencr restore sbx pre-trim")
+      host.wait_until_succeeds(f"{ssh} 'sha256sum ~/fencr-trim' | grep -F {trimmed}", timeout=300)
+      host.succeed("fencr checkpoints sbx --rm pre-trim")
+
       # the firewall, probed with real packets from inside the sandbox
       host.succeed("nft list table inet fencr-sbx | grep -q 'fencr:sbx:blocked'")
       host.succeed("nft list table inet fencr-sbx | grep -q 'ct count over 2048'")

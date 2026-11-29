@@ -95,7 +95,7 @@ in
         # the runner's default socket name follows networking.hostName, which a payload may set
         socket = apiSocketOf agentSandbox.name;
         # firecracker's default cache ignores guest flushes; lists are not merged, so the
-        # runner's drives are restated to set Writeback on the state image
+        # runner's drives are restated to set Writeback and discard on the state image
         firecracker.extraConfig.drives = [
           {
             drive_id = "store";
@@ -110,9 +110,11 @@ in
               path_on_host = stateImageOf agentSandbox.name;
               is_root_device = false;
               is_read_only = false;
-              io_engine = config.microvm.firecracker.driveIoEngine;
+              # firecracker implements discard on the Sync engine only
+              io_engine = if agentSandbox.discard then "Sync" else config.microvm.firecracker.driveIoEngine;
               cache_type = "Writeback";
             }
+            // lib.optionalAttrs agentSandbox.discard { discard = true; }
             // lib.optionalAttrs (agentSandbox.diskBandwidth != null) {
               rate_limiter = bandwidth agentSandbox.diskBandwidth;
             }
