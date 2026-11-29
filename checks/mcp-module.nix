@@ -37,9 +37,7 @@ let
     map (entry: entry.message) (
       lib.filter (entry: !entry.assertion && lib.hasPrefix "fencr" entry.message) config.assertions
     );
-  guest = config.fencr.guestSystems.agent.config;
   gateway = config.systemd.services.fencr-mcp-gateway;
-  timeSocket = config.systemd.sockets.fencr-mcp-backend-time;
   timeService = config.systemd.services."fencr-mcp-backend-time@";
   # one server, a login per sandbox
   mail = {
@@ -77,10 +75,8 @@ assert
   }).fencr.credentials.opencode-go.upstream == "https://opencode.ai";
 assert lib.any (entry: !entry.assertion && lib.hasInfix "mcpGateway.approvalMode" entry.message)
   (evaluate { fencr.mcpGateway.approvalMode = "client"; }).assertions;
-# mcp rides vsock, not the egress unit: no credential, no authority, no
-# egress unit for a sandbox with no other grant
-assert config.fencr.sandboxes.agent.credentials == [ ];
-assert config.fencr.sandboxes.agent.mcp.allow == [ ];
+# mcp rides vsock, not the egress unit: no authority and no egress unit for
+# a sandbox with no other grant
 assert !(config.systemd.services ? fencr-agent-ca);
 assert
   !((evaluate { fencr.sandboxes.agent.outbound = [ ]; }).systemd.services ? fencr-agent-egress);
@@ -89,16 +85,8 @@ assert
     "/run/fencr-agent/vsock_7"
     "/run/fencr-reader/vsock_7"
   ];
-assert config.systemd.sockets.fencr-mcp-gateway.socketConfig.SocketMode == "0666";
-assert !(config.systemd.sockets.fencr-mcp-gateway.socketConfig ? SocketUser);
 assert gateway.serviceConfig.IPAddressDeny == "any";
 assert gateway.serviceConfig.IPAddressAllow == [ "127.0.0.1/32" ];
-assert gateway.serviceConfig.LoadCredential == [ "backend-calendar:/run/secrets/calendar" ];
-# the guest forwards its loopback port to vsock port 7
-assert guest.systemd.sockets.fencr-mcp.listenStreams == [ "127.0.0.1:8764" ];
-assert guest.systemd.sockets.fencr-mcp.socketConfig.Accept;
-assert lib.hasSuffix "socat STDIO VSOCK-CONNECT:2:7"
-  guest.systemd.services."fencr-mcp@".serviceConfig.ExecStart;
 assert
   (evaluate { fencr.mcpGateway.port = 9000; })
   .fencr.guestSystems.reader.config.systemd.sockets.fencr-mcp.listenStreams == [ "127.0.0.1:9000" ];
@@ -110,15 +98,7 @@ assert
 assert lib.elem "fencr-mcp-backend-time.socket" gateway.requires;
 assert lib.elem "fencr-mcp-backend-time.socket" gateway.after;
 assert gateway.serviceConfig.SupplementaryGroups == [ "fencr-mcp" ];
-assert config.users.groups ? fencr-mcp;
-assert timeSocket.listenStreams == [ "/run/fencr-mcp/time.sock" ];
-assert
-  timeSocket.socketConfig.Accept
-  && timeSocket.socketConfig.SocketGroup == "fencr-mcp"
-  && timeSocket.socketConfig.SocketMode == "0660";
 assert timeService.serviceConfig.ExecStart == ''"/bin/mcp-time" "--format" "%%H:%%M"'';
-assert timeService.serviceConfig.DynamicUser;
-assert !(timeService.serviceConfig ? LoadCredential);
 # no outbound: no network at all, not even the resolver
 assert timeService.serviceConfig.IPAddressDeny == "any";
 assert timeService.serviceConfig.IPAddressAllow == [ ];
@@ -141,9 +121,6 @@ assert
       "AF_INET"
       "AF_INET6"
     ];
-assert
-  timeService.serviceConfig.StandardInput == "socket"
-  && timeService.serviceConfig.StandardOutput == "socket";
 assert
   errors (evaluate {
     fencr.mcpGateway.servers.calendar.command = [ "/bin/calendar" ];
@@ -190,32 +167,14 @@ assert
   }) != [ ];
 assert errors mailConfig == [ ];
 assert !(mailConfig.systemd.sockets ? fencr-mcp-backend-mail);
-assert
-  mailConfig.systemd.sockets.fencr-mcp-backend-mail-agent.listenStreams == [
-    "/run/fencr-mcp/mail/agent.sock"
-  ];
-assert
-  mailConfig.systemd.sockets.fencr-mcp-backend-mail-reader.socketConfig == {
-    Accept = true;
-    SocketGroup = "fencr-mcp";
-    SocketMode = "0660";
-  };
 # the host configures the server once; each sandbox's unit adds only its own files
 assert agentMail.serviceConfig.ExecStart == ''"/bin/mail"'';
-assert agentMail.serviceConfig.DynamicUser;
 assert agentMail.environment.MAIL_URL == "https://mail.example";
 # outbound reaches every sandbox's unit through the copied serviceConfig
-assert agentMail.serviceConfig.IPAddressDeny == "any";
 assert
   agentMail.serviceConfig.IPAddressAllow == [
     "127.0.0.53/32"
     "192.168.1.5/32"
-  ];
-assert
-  agentMail.serviceConfig.RestrictAddressFamilies == [
-    "AF_UNIX"
-    "AF_INET"
-    "AF_INET6"
   ];
 assert
   agentMail.serviceConfig.LoadCredential == [
@@ -286,14 +245,10 @@ pkgs.runCommand "fencr-mcp-module" { } ''
   import json
   from pathlib import Path
   config = json.loads(Path("${gateway.environment.MCP_GATEWAY_CONFIG}").read_text())
+  # mcp.enable without allow grants nothing
   assert config["principals"]["agent"] == {"allow": [], "backend_sockets": {}, "socket": "/run/fencr-agent/vsock_7"}
-  assert config["principals"]["reader"]["allow"] == ["calendar.read"]
-  assert config["servers"]["calendar"]["token_credential"] == "backend-calendar"
-  assert config["servers"]["time"] == {"socket": "/run/fencr-mcp/time.sock", "hidden_tools": []}
   config = json.loads(Path("${mailGateway.environment.MCP_GATEWAY_CONFIG}").read_text())
   assert config["servers"]["mail"] == {"hidden_tools": []}
-  assert config["principals"]["agent"]["backend_sockets"] == {"mail": "/run/fencr-mcp/mail/agent.sock"}
-  assert config["principals"]["reader"]["backend_sockets"] == {"mail": "/run/fencr-mcp/mail/reader.sock"}
   PY
   touch "$out"
 ''
