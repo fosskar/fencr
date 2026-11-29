@@ -320,7 +320,7 @@ in
 
   # what the proxy is configured with: where it listens, the names a sandbox may
   # reach, and where each credential goes. no value is in here; the
-  # credentials arrive as systemd credentials and are read per request
+  # credentials arrive as systemd credentials and are read once at start
   egressConfig =
     cfg:
     builtins.toJSON {
