@@ -10,7 +10,7 @@ as guest root.
 
 Addresses derive from the sandbox's `id`: subnet, mac and vsock cid. Unit
 names, users and paths derive from its name. Two roads connect host and guest — the bridge carries all
-traffic, vsock carries only boot secrets and the power button.
+traffic, vsock carries only the boot-time fetches, the power button and the MCP gateway.
 
 ## one sandbox, end to end
 
@@ -45,8 +45,8 @@ In the guest, at `10.11.<id>.2`, vsock cid `3 + id`:
 - journald stays inside the sandbox; serial output is discarded on the host
 
 The bridge is `br-<sandbox>` and `tap-<sandbox>` on `10.11.<id>.0/26`. vsock carries
-port 4 for the power button, port 5 for raw secrets and port 6 for the
-authority, and nothing else.
+port 4 for the power button, port 5 for raw secrets, port 6 for the
+authority and port 7 for the MCP gateway, and nothing else.
 
 ## what happens to one outbound connection
 

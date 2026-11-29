@@ -37,7 +37,7 @@ Host myvm
 ```
 
 The jump lands on `fencr-jump-<sandbox-name>`, a host account the module
-creates for every sandbox that has keys. Its authorized entries read:
+creates for every sandbox. Its authorized entries read:
 
 ```
 restrict,port-forwarding,permitopen="10.11.0.2:22" ssh-ed25519 AAAA... you
