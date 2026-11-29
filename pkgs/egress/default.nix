@@ -18,6 +18,7 @@ buildGoModule {
     cp ${./credentials_test.go} "$out/credentials_test.go"
     cp ${./splice_test.go} "$out/splice_test.go"
     cp ${./sni_test.go} "$out/sni_test.go"
+    cp ${./fuzz_test.go} "$out/fuzz_test.go"
   '';
   # the standard library is the whole dependency tree
   vendorHash = null;

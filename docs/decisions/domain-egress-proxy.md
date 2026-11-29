@@ -235,3 +235,21 @@ EUI64 carry hardware addresses, not IP addresses. The options of an OPT
 record are not read; whether resolved's stub ever answers with a client
 subnet option, which carries a prefix, was not checked. A domain grant
 never relays: every answer is built from the guest's own query.
+
+## 2026-11-29: the parsers are fuzzed
+
+Every byte the dns relay and the hello reader parse is chosen by the guest
+or, for an answer, upstream, and the dns side is fencr's own wire parsing.
+`fuzz_test.go` holds native go fuzz targets: every function reading a query,
+the screen on raw answers, the screen on well-formed answers built with any
+record of any type in any section, which must refuse exactly when one
+holds an address it may not pass, reverse lookups of every prefix, and the
+client hello, whose name must not depend on how tcp cut it. Their seeds run
+in the package's check phase; fuzzing itself is run by hand. Two minutes
+per target and then three found nothing in the code under test.
+
+The relay judges only the first question, and a question it cannot walk,
+such as a compressed name, is relayed rather than refused. resolved's stub,
+the one upstream, does not answer a query with two questions and answers a
+compressed name pointing into a label with FORMERR, measured against a
+host's stub; so neither carries a lookup past the reverse screen today.

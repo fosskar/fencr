@@ -295,7 +295,12 @@ nix flake check
   evaluation assertions. Extend it for derivation, validation, and unit changes.
 - `checks/cli.nix` exercises the compiled CLI with mocked system commands.
 - `checks.egress` is the package itself: `buildGoModule` runs `pkgs/egress`'s
-  own `go test` cases in its check phase.
+  own `go test` cases in its check phase, the seeds of its fuzz targets in
+  `fuzz_test.go` among them. Fuzzing itself is run by hand:
+  `go test -run '^$' -fuzz '^FuzzQuery$' -fuzztime 2m` in a copy of the
+  package with `pkgs/domain.go` beside it; a crasher it writes to
+  `testdata/fuzz/` belongs in the commit that fixes it, and `default.nix`
+  must copy `testdata/` into the source.
 - `checks.mcp-gateway` is the package itself: `buildGoModule` runs
   `pkgs/mcp-gateway/gateway_test.go`, which starts the gateway as its own
   process on sockets passed as systemd passes them, against a fake `url` and
