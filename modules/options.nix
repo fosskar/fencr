@@ -34,8 +34,8 @@ in
                   null;
               defaultText = "the credential's name when it names a provider";
               description = ''
-                a known api, which supplies upstream and header and may
-                supply guestEnv and allow defaults:
+                a known api, which supplies upstream, header and guestEnv
+                defaults:
                 ${lib.concatStringsSep ", " (lib.attrNames core.providers)}.
               '';
             };
@@ -144,7 +144,6 @@ in
             upstream = lib.mkDefault core.providers.${config.provider}.upstream;
             header = lib.mkDefault core.providers.${config.provider}.header;
             guestEnv = lib.mkDefault (core.providers.${config.provider}.guestEnv or null);
-            allow = lib.mkDefault (core.providers.${config.provider}.allow or [ ]);
           };
         }
       )
