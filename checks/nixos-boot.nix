@@ -756,6 +756,21 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.wait_until_succeeds(f"{ssh_open} true", timeout=600)
       host.succeed("systemctl show --property=NRestarts --value fencr-open.service | grep -Fx 0")
 
+      # a hung firecracker: its api socket accepts and nothing answers. the
+      # watcher kills it after ten timeouts over 275 s, the unit's restart
+      # brings the sandbox back, and the killed unit does not sit out the stop
+      # timeout
+      host.succeed("systemctl is-active fencr-open-watch.timer")
+      host.succeed("systemctl kill --kill-whom=main --signal=STOP fencr-open.service")
+      host.wait_until_succeeds("systemctl show --property=NRestarts --value fencr-open.service | grep -Fx 1", timeout=600)
+      host.succeed("journalctl -u fencr-open-watch-kill.service -o cat | grep -Fx 'fencr: firecracker answered no api request in 10 tries over 275 s; killing it'")
+      host.wait_until_succeeds(f"{ssh_open} true", timeout=600)
+      host.fail("journalctl -u fencr-open.service | grep -q 'Stopping timed out'")
+      # neither the boots, the checkpoints, the restore nor the short stop
+      # before `fencr status` tripped it
+      host.succeed("journalctl -u fencr-sbx-watch.service -o cat | grep -F 'Finished watch the hypervisor of fencr sandbox sbx.'")
+      host.fail("journalctl -u fencr-sbx-watch-kill.service -o cat | grep -F killing")
+
       # a missing raw secret keeps the sandbox from starting, and says which
       host.succeed("systemctl stop fencr-sbx.service")
       host.succeed("rm ${rawSecret}")

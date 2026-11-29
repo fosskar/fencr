@@ -9,9 +9,94 @@ let
     emptyRootOf
     checkpointCommand
     unitsOf
+    apiSocketOf
+    hardened
     ;
 in
 {
+
+  # firecracker's signal handlers can deadlock it, and it sends no sd_notify
+  # for WatchdogSec (prod-host-setup.md). only the sandbox's user enters the
+  # run directory and only root may kill a unit, so the probe runs as the one
+  # and its failure starts the other. a "+" command would not do: it keeps the
+  # empty root, without /sys or systemd's socket
+  watchUnits =
+    pkgs: instance:
+    let
+      units = unitsOf instance.name;
+      microvmUnit = "${units.microvm}.service";
+    in
+    {
+      services.${units.watch} = {
+        description = "watch the hypervisor of fencr sandbox ${instance.name}";
+        onFailure = [ "${units.watchKill}.service" ];
+        # connect needs no write on the mount, so the socket's directory is
+        # bound read-only and the state directory not at all
+        serviceConfig = emptyRootOf instance.name // {
+          Type = "oneshot";
+          User = userOf instance.name;
+          BindPaths = [ ];
+          BindReadOnlyPaths = [
+            "/nix/store"
+            (runDirOf instance.name)
+          ];
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          IPAddressDeny = "any";
+          # the probe takes up to 275 s; past this it fails without a kill
+          TimeoutStartSec = "6min";
+          # GET / waits for the vmm thread, which the Sync engine blocks on disk
+          # io; a deadlock outlasts a stalled flush, so ten tries span 275 s
+          ExecStart = pkgs.writeShellScript "fencr-${instance.name}-watch" ''
+            tries=0
+            while :; do
+              ${pkgs.curl}/bin/curl --disable --silent --noproxy '*' --max-time 5 --max-filesize 4096 \
+                --output /dev/null --unix-socket ${apiSocketOf instance.name} http://localhost/
+              status=$?
+              # an answer, or no listener: a firecracker starting, stopped or gone
+              case $status in
+                0 | 7) exit 0 ;;
+                28) ;;
+                *)
+                  echo "fencr: the api probe failed with curl exit $status" >&2
+                  exit "$status"
+                  ;;
+              esac
+              tries=$((tries + 1))
+              [ "$tries" -lt 10 ] || exit 28
+              ${pkgs.coreutils}/bin/sleep 25
+            done
+          '';
+        };
+      };
+      # root without capabilities: systemd trusts uid 0 on its private socket.
+      # a probe that failed some other way, or a sandbox starting, stopping or
+      # stopped, is left alone
+      services.${units.watchKill} = {
+        description = "kill the hung hypervisor of fencr sandbox ${instance.name}";
+        serviceConfig = hardened // {
+          Type = "oneshot";
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          IPAddressDeny = "any";
+          ExecStart = pkgs.writeShellScript "fencr-${instance.name}-watch-kill" ''
+            if [ "$(${pkgs.systemd}/bin/systemctl show -P ExecMainStatus ${units.watch}.service)" = 28 ] &&
+              ${pkgs.systemd}/bin/systemctl is-active --quiet ${microvmUnit}; then
+              echo "fencr: firecracker answered no api request in 10 tries over 275 s; killing it"
+              exec ${pkgs.systemd}/bin/systemctl kill --signal=KILL ${microvmUnit}
+            fi
+          '';
+        };
+      };
+      # counted from the probe's end, so a probe never starts while one runs
+      timers.${units.watch} = {
+        description = "watch the hypervisor of fencr sandbox ${instance.name}";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnActiveSec = "1min";
+          OnUnitInactiveSec = "1min";
+          AccuracySec = "5s";
+        };
+      };
+    };
 
   # the runner under a system user of its own, so two sandboxes share no host
   # identity and the state image has an owner outliving the unit. group kvm

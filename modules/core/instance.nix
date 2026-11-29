@@ -82,6 +82,8 @@ in
     secretsReload = "fencr-${name}-secrets-reload";
     trust = "fencr-${name}-trust";
     checkpoint = "fencr-${name}-checkpoint";
+    watch = "fencr-${name}-watch";
+    watchKill = "fencr-${name}-watch-kill";
   };
   # firecracker's vsock: one socket in, "<vsock>_<port>" out, in a directory
   # only the sandbox's user enters, which is what makes the path the identity

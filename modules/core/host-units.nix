@@ -14,6 +14,7 @@ let
     egressServiceConfig
     secretUnitOf
     checkpointUnits
+    watchUnits
     ;
 in
 {
@@ -25,6 +26,7 @@ in
       microvmUnit = "${units.microvm}.service";
       ca = lib.optional (instance.credentials != [ ]) "${caUnitOf instance.name}.service";
       checkpoints = checkpointUnits cli instance;
+      watch = watchUnits pkgs instance;
       # the socket, not the resolver: systemd connects to it while starting
       # the egress unit, which starts an instance of the service behind it
       commandCredentials = lib.filter (
@@ -38,6 +40,7 @@ in
     {
       services =
         checkpoints.services
+        // watch.services
         // lib.optionalAttrs secrets {
           "${units.secrets}@" = {
             description = "raw secrets for ${instance.name}";
@@ -186,6 +189,6 @@ in
           pathConfig.PathModified = lib.unique (lib.attrValues instance.secrets);
         };
       };
-      inherit (checkpoints) timers;
+      timers = checkpoints.timers // watch.timers;
     };
 }

@@ -30,7 +30,7 @@ configuration, SSH access and the checkpoint commands.
   `default.nix` into one fixed point every part sees as `core`: `instance.nix`
   (`defaults`, derived names, `resolveInstance`, `hostErrors`),
   `hardening.nix` (unit hardening sets, `specialUseNetworks`), `microvm.nix`
-  (`microvmService`), `firewall.nix` (the sandbox's nftables tables: `forwardRules`,
+  (`microvmService`, `watchUnits`), `firewall.nix` (the sandbox's nftables tables: `forwardRules`,
   `inputRules`, `outputRules`, `natRules`, `redirectRules`, `firewallOf`),
   `egress.nix` (the authority, `parseAllow`, and the sandbox's egress unit:
   `egressConfig`, `egressServiceConfig`, and the two bridge ports
@@ -40,7 +40,8 @@ configuration, SSH access and the checkpoint commands.
   `host-units.nix` (`hostUnits`: services, sockets, paths, timers) and `guest.nix`
   (`guestBase`, with the boot-time fetch in `guest-fetch.sh`, which the secrets
   and trust units share). `emptyRootOf`
-  in `hardening.nix` is the microvm unit's and the checkpoint unit's sandbox. `guestPortsOf` in `instance.nix` is
+  in `hardening.nix` is the microvm unit's and the checkpoint unit's sandbox,
+  and the watch unit's with the run directory read-only and no state directory. `guestPortsOf` in `instance.nix` is
   the one list of guest ports the host may reach; the guest firewall and the
   output chain both take it. Keep shared defaults in `core.defaults` and
   derivation logic here rather than duplicating it in the module or CLI.
@@ -251,6 +252,20 @@ configuration, SSH access and the checkpoint commands.
   run directory and the state directory bound in, which is what Firecracker's
   jailer builds with its chroot. On x86_64, a CPU template hides vmx and svm from the guest. Stopping presses the guest's vsock power
   button (port 4), which reboots, because Firecracker exits on CPU reset.
+- Firecracker's signal handlers can deadlock it and it sends no `sd_notify`,
+  so `fencr-<name>-watch.timer` starts a oneshot every minute that runs
+  `GET /` on `api.sock` as the sandbox's user. Ten 5-second timeouts in a
+  row, 25 seconds apart, 275 seconds in all, make it exit 28; the window
+  is long because `GET /` waits for the VMM thread, which the Sync engine
+  blocks on disk IO. The timer counts from the probe's end, so probes
+  never overlap, and `TimeoutStartSec = 6min` fails a longer one without a
+  kill. Its `OnFailure=` starts
+  `fencr-<name>-watch-kill.service`, root without capabilities, which runs
+  `systemctl kill --signal=KILL` on the microvm unit only if the probe's
+  `ExecMainStatus` is 28 and that unit is active; `Restart=on-failure`
+  brings the sandbox back. A `+` command cannot do the kill: it keeps the
+  empty root, without `/sys` or systemd's socket. No listener is not a hang:
+  curl's exit 7 ends the probe. The watcher never starts a sandbox.
 - Beyond `cpuQuota` and `memoryMax`: `diskBandwidth` and `networkBandwidth`
   are Firecracker's token buckets on the state drive and the tap, unset by
   default; discards are not metered by `diskBandwidth`, which sets only a
@@ -316,6 +331,8 @@ nix flake check
   It checks guest-local logs, serial suppression, Firecracker diagnostics,
   API permissions, a start that waits for `/dev/kvm`, and bounded `fencr status` behavior with a stopped VMM
   process (`SIGSTOP`, then `SIGCONT`), without changing systemd's active state.
+  A VMM left stopped is killed by the watcher, the sandbox comes back and
+  answers SSH, and the other sandbox's watcher has killed nothing.
   Its timeout is 1800 seconds; `nix flake check` includes this integration
   test.
 - `checks/nixos-scripted.nix` boots a host that keeps scripted networking

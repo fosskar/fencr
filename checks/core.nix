@@ -1116,7 +1116,7 @@ assert facts "checkpoint" (
     "the template takes the checkpoint name" = lib.hasSuffix " %i" template.ExecStart;
     "the copy is the command's work, not a script of its own" =
       lib.hasPrefix "/nix/store/cli/bin/fencr write-checkpoint sbx " template.ExecStart;
-    "no interval means no timer" = units.timers == { };
+    "no interval means no timer" = !(units.timers ? fencr-sbx-checkpoint);
     "an interval becomes a timer for the template" =
       timed.timers.fencr-sbx-checkpoint.timerConfig == {
         OnCalendar = "hourly";
@@ -1126,6 +1126,82 @@ assert facts "checkpoint" (
       lib.any (lib.hasSuffix " stop")
         (core.microvmService pkgs cli resolved "/run/x").serviceConfig.ExecStopPost;
     "onStop = false leaves none" = silent.serviceConfig.ExecStopPost == [ ];
+  }
+);
+# firecracker's overwatcher: a probe as the sandbox's user, a kill as root
+assert facts "watch" (
+  let
+    service = units.services.fencr-sbx-watch;
+    killer = units.services.fencr-sbx-watch-kill;
+    probe = builtins.readFile service.serviceConfig.ExecStart;
+    kill = builtins.readFile killer.serviceConfig.ExecStart;
+  in
+  {
+    "the probe runs as the sandbox's user" = service.serviceConfig.User == "fencr-sbx";
+    "the probe holds no capabilities" = service.serviceConfig.CapabilityBoundingSet == "";
+    "the probe sees the run directory read-only and no state" =
+      service.serviceConfig.TemporaryFileSystem == "/:ro"
+      && service.serviceConfig.BindPaths == [ ]
+      &&
+        service.serviceConfig.BindReadOnlyPaths == [
+          "/nix/store"
+          "/run/fencr-sbx"
+        ];
+    "the probe reaches nothing but a unix socket" =
+      service.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ];
+    "the probe asks the api socket" = lib.hasInfix "--unix-socket /run/fencr-sbx/api.sock" probe;
+    "only a timeout counts" = lib.hasInfix "0 | 7) exit 0 ;;" probe;
+    "ten timeouts in a row, 25 s apart, are a hang" =
+      lib.hasInfix "--max-time 5 " probe
+      && lib.hasInfix ''[ "$tries" -lt 10 ] || exit 28'' probe
+      && lib.hasInfix "/bin/sleep 25\n" probe;
+    "the start timeout outlasts the probe" = service.serviceConfig.TimeoutStartSec == "6min";
+    "a failed probe starts the kill" = service.onFailure == [ "fencr-sbx-watch-kill.service" ];
+    "the kill runs as root without capabilities" =
+      !(killer.serviceConfig ? User)
+      && killer.serviceConfig.CapabilityBoundingSet == ""
+      && killer.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ];
+    "the kill needs a hang and a running sandbox" =
+      lib.hasInfix ''systemctl show -P ExecMainStatus fencr-sbx-watch.service)" = 28 ]'' kill
+      && lib.hasInfix "systemctl is-active --quiet fencr-sbx.service" kill;
+    "the kill is a SIGKILL to the microvm unit" =
+      lib.hasInfix "systemctl kill --signal=KILL fencr-sbx.service" kill;
+    "nothing starts the sandbox" =
+      lib.all
+        (
+          unit:
+          lib.all (dependency: !(unit ? ${dependency})) [
+            "requires"
+            "wants"
+            "bindsTo"
+            "requisite"
+          ]
+        )
+        [
+          service
+          killer
+        ];
+    "every sandbox has a timer" =
+      units.timers.fencr-sbx-watch == {
+        description = "watch the hypervisor of fencr sandbox sbx";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnActiveSec = "1min";
+          OnUnitInactiveSec = "1min";
+          AccuracySec = "5s";
+        };
+      };
+    "a sandbox named after the watcher is refused" =
+      core.nameErrors [
+        {
+          owner = "sandbox dev";
+          names = core.namesOf "dev";
+        }
+        {
+          owner = "sandbox dev-watch";
+          names = core.namesOf "dev-watch";
+        }
+      ] == [ "sandbox dev and sandbox dev-watch derive fencr-dev-watch; rename one" ];
   }
 );
 # a credential whose value comes from a command: a socket-activated resolver

@@ -15,7 +15,8 @@ learned, not from their conclusions.
   `checks.nixos-boot` passed with its assertions unchanged, under nested kvm
 - 2026-09-10: the host and guest configuration read against Firecracker's
   `docs/prod-host-setup.md` and the other agent sandboxes on Firecracker;
-  what that changed is the last section
+  what that changed is the section of that date
+- 2026-11-29: an overwatcher for a hung Firecracker; the last section
 
 ## qemu, the start
 
@@ -299,3 +300,50 @@ Considered and left:
 Measured on the way: Firecracker 1.16 leaves host-to-guest vsock dead
 after a bare pause/resume (fixed in 1.17, `#6100`), which takes the
 power button with it; `checkpoints.md` has the consequence.
+
+## 2026-11-29: the overwatcher
+
+`prod-host-setup.md` warns that Firecracker's signal handlers are not
+async-signal-safe and can deadlock a thread, and recommends "an
+overwatcher process on the host, that periodically looks for Firecracker
+processes that are unresponsive, and kills them, by SIGKILL". Firecracker
+sends no `sd_notify`, so `WatchdogSec` cannot stand in (issue 27).
+
+- `fencr-<name>-watch.timer` starts a oneshot every minute. It runs
+  `GET /` on `api.sock` as the sandbox's user, the one user besides root
+  that enters the run directory, in the microvm unit's empty root with the
+  run directory read-only and no state directory
+- ten 5-second timeouts in a row, 25 seconds apart, are a hang, and the
+  probe exits 28: 275 seconds without an answer. A failed connect, curl's
+  exit 7, is a Firecracker starting, stopped or gone, and ends the probe.
+  The count is a shell variable; nothing persists between runs. The timer
+  counts from the probe's end, so probes never overlap, and
+  `TimeoutStartSec = 6min` fails a probe that runs longer without a kill
+- the window was 35 seconds at first: three timeouts 10 seconds apart.
+  Firecracker 1.18.0 answers `GET /` on the VMM thread
+  (`serve_vmm_action_request` waits for its reply), and with `discard`
+  the state drive uses the Sync engine, whose `process_queue` runs up to
+  256 blocking reads, writes, `sync_all` calls and discards on that thread.
+  A guest that flushes a lot of dirty image to a slow host disk could hold
+  it past three probes and be killed with its vCPUs running. A deadlock
+  stays deadlocked, so a longer wait costs nothing; a stall longer than
+  275 seconds still reads as one
+- only the kill runs as root, in `fencr-<name>-watch-kill.service`, which
+  the probe's `OnFailure=` starts. It acts only on an `ExecMainStatus` of
+  28 and only while the microvm unit is active, so a sandbox starting,
+  stopping or stopped is left alone and none is started. It holds no
+  capabilities: systemd trusts uid 0 on its private socket.
+  `Restart=on-failure` restarts after a SIGKILL and needed no change
+- the kill was first a `+` `ExecStopPost` on the probe. systemd 262 keeps
+  the unit's `TemporaryFileSystem=` and binds for a `+` command but mounts
+  no `/sys`, so it failed at step `NAMESPACE` on the cgroup's
+  `io.pressure`; in that root it would not have reached systemd either
+- a checkpoint never pauses the VMM (`checkpoints.md`) and a restore stops
+  the unit first, so neither holds the API for the watcher to see
+- the stop script waited on `/proc/$MAINPID`, and systemd runs it after a
+  killed main process too, with `$MAINPID` unset: a kill sat out the
+  60-second stop timeout before the restart. It now returns at once
+
+Left: an API thread that is deadlocked as well stops accepting, and once
+the listen backlog fills, a connect fails with exit 7 and reads as no
+listener. The first run after the hang kills it long before that.
