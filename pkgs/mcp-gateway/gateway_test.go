@@ -374,6 +374,12 @@ func TestListingAndInvocationAreScoped(t *testing.T) {
 	if _, calls := h.backend.state(); !slices.Equal(calls, []string{"read {}"}) {
 		t.Fatalf("calls %v", calls)
 	}
+	// the backend saw the host-held token and nothing else
+	h.backend.mu.Lock()
+	defer h.backend.mu.Unlock()
+	if len(h.backend.tokens) != 1 || !h.backend.tokens["Bearer "+token] {
+		t.Fatalf("authorization headers %v", h.backend.tokens)
+	}
 }
 
 func TestOneSessionPerPrincipalIsReused(t *testing.T) {
@@ -537,20 +543,6 @@ func TestSharedPrincipalSocketRefused(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the gateway started with a shared socket")
-	}
-}
-
-func TestRealBackendTransportKeepsTokenHostSide(t *testing.T) {
-	h := setup(t)
-	clients := h.start()
-	agent := clients["agent"].initialize()
-	if got := clients["agent"].call(agent, "calendar__read").Content; len(got) != 1 || got[0].Text != "done" {
-		t.Fatalf("content %v", got)
-	}
-	h.backend.mu.Lock()
-	defer h.backend.mu.Unlock()
-	if len(h.backend.tokens) != 1 || !h.backend.tokens["Bearer "+token] {
-		t.Fatalf("authorization headers %v", h.backend.tokens)
 	}
 }
 
