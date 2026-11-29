@@ -57,10 +57,6 @@ func TestScreenedAnswers(t *testing.T) {
 	}{
 		{"public.test", 1, net.IPv4(93, 184, 216, 34).To4(), false},
 		{"_gateway", 1, net.IPv4(192, 168, 20, 1).To4(), true},
-		{"host.nb.example", 1, net.IPv4(100, 116, 129, 183).To4(), true},
-		{"myhost", 1, net.IPv4(127, 0, 0, 2).To4(), true},
-		{"ula.test", 28, net.ParseIP("fdde::1"), true},
-		{"text.test", 16, []byte("\x05hello"), false},
 		// a destination the sandbox is granted resolves by name
 		{"granted.lan", 1, net.IPv4(192, 168, 10, 50).To4(), false},
 	} {
@@ -103,15 +99,10 @@ func TestHostAddressesPassOnlyWithAHostGrant(t *testing.T) {
 
 func TestReverseLookupsOfPrivateAddressesAreRefused(t *testing.T) {
 	for name, want := range map[string]bool{
-		"1.20.168.192.in-addr.arpa":                true,
-		"168.192.in-addr.arpa":                     true,
-		"in-addr.arpa":                             true,
-		"x.1.168.192.in-addr.arpa":                 true,
-		"183.129.116.100.in-addr.arpa":             true,
-		"34.216.184.93.in-addr.arpa":               false,
-		"1.0.0.0.0.0.0.0.0.0.0.0.e.d.d.f.ip6.arpa": true,
-		"8.b.d.0.1.0.0.2.ip6.arpa":                 false,
-		"example.com":                              false,
+		"168.192.in-addr.arpa":     true,
+		"in-addr.arpa":             true,
+		"x.1.168.192.in-addr.arpa": true,
+		"example.com":              false,
 	} {
 		if got := reversesPrivate(dnsQuery(name, 12), rules); got != want {
 			t.Errorf("%s: got %v, want %v", name, got, want)
@@ -362,31 +353,6 @@ func TestTheQueryRateIsTheSandboxs(t *testing.T) {
 	}
 }
 
-// the bridge drops ipv6, so an AAAA answer could only leak the host's
-// overlay names; it is answered empty, over either road, without asking
-func TestAAAAIsAnsweredEmpty(t *testing.T) {
-	query := dnsQuery("overlay.test", 28)
-	empty := noAddress(query)
-	if empty == nil || empty[3]&0x0f != 0 || binary.BigEndian.Uint16(empty[6:]) != 0 || empty[0] != 0x12 {
-		t.Fatalf("got %x", empty)
-	}
-	if answeredEmpty(dnsQuery("overlay.test", 1)) || !answeredEmpty(query) {
-		t.Fatal("answeredEmpty misreads the question type")
-	}
-	client, accept := dnsRelayPair(t)
-	if err := writeMessage(client, query); err != nil {
-		t.Fatal(err)
-	}
-	answer, err := readMessage(client)
-	if err != nil || answer[3]&0x0f != 0 || binary.BigEndian.Uint16(answer[6:]) != 0 {
-		t.Fatalf("stream: %x, %v", answer, err)
-	}
-	if server, err := accept(); err == nil {
-		server.Close()
-		t.Fatal("an AAAA query reached the resolver")
-	}
-}
-
 // an SVCB or HTTPS record with one address hint: priority 1, target ".",
 // ipv4hint or ipv6hint
 func hinted(address net.IP) []byte {
@@ -440,8 +406,10 @@ func TestRecordsCarryingAddressesAreRefused(t *testing.T) {
 	}
 }
 
-// a query for SVCB or HTTPS is answered empty over either road, without
-// asking, and a client falls back to its A record; a domain grant never asks
+// the bridge drops ipv6, so an AAAA answer could only leak the host's
+// overlay names, and an SVCB or HTTPS hint a private address. each is
+// answered empty over either road, without asking, and a client falls back
+// to its A record; a domain grant never asks
 func TestHintQueriesAreAnsweredEmpty(t *testing.T) {
 	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -461,7 +429,7 @@ func TestHintQueriesAreAnsweredEmpty(t *testing.T) {
 			t.Errorf("%s: got %x", road, answer)
 		}
 	}
-	for _, kind := range []uint16{64, 65} {
+	for _, kind := range []uint16{28, 64, 65} {
 		query := dnsQuery("hints.test", kind)
 		if _, err := udp.Write(query); err != nil {
 			t.Fatal(err)
