@@ -594,6 +594,11 @@ assert lib.assertMsg (
   && sandbox.DevicePolicy == "closed"
   && sandbox.IPAddressDeny == "any"
 ) "core check: microvm unit drifted";
+# systemd runs the stop script after a firecracker that exited or was killed
+# too, without $MAINPID, and the wait would spin until the stop timeout
+assert lib.assertMsg (lib.hasInfix ''[ -n "''${MAINPID:-}" ] || exit 0'' (
+  builtins.readFile (core.microvmService pkgs cli resolved "/nix/store/runner").serviceConfig.ExecStop
+)) "core check: the stop script waits for a firecracker that is gone";
 assert lib.assertMsg (
   occurrences "priority filter - 1;" == 3
   && occurrences ''iifname "br-sbx" meta nfproto ipv6 drop'' == 2

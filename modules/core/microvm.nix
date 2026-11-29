@@ -70,8 +70,10 @@ in
           StandardOutput = "null";
           StandardError = "journal";
           # wait for the exit so the guest unmounts its state; one that never
-          # answers is killed at the stop timeout
+          # answers is killed at the stop timeout. systemd also runs this after
+          # firecracker exited or was killed, then without $MAINPID
           ExecStop = pkgs.writeShellScript "fencr-${instance.name}-stop" ''
+            [ -n "''${MAINPID:-}" ] || exit 0
             printf 'CONNECT ${toString powerPort}\n' | ${pkgs.socat}/bin/socat -t 1 - UNIX-CONNECT:${vsockOf instance.name}
             while [ -d /proc/$MAINPID ]; do sleep 0.5; done
           '';
