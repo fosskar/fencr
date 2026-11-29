@@ -654,7 +654,7 @@ assert lib.assertMsg (
   &&
     lib.hasInfix ''ip daddr 10.11.2.1 tcp dport 33443 counter accept comment "fencr:keyed:egress-tls"''
       (core.firewallOf keyed)."fencr-keyed".content
-  && !lib.hasInfix "egress-dns" (core.firewallOf keyed)."fencr-keyed".content
+  && !lib.hasInfix "fencr:keyed:dns" (core.firewallOf keyed)."fencr-keyed".content
   && lib.hasInfix "tcp dport 443 redirect to :33443" (core.firewallOf keyed)."fencr-keyed-nat".content
   && !lib.hasInfix "udp dport 53 redirect" (core.firewallOf keyed)."fencr-keyed-nat".content
 ) "core check: a credential alone does not bring the interception path";
