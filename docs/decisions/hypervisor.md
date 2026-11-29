@@ -236,14 +236,52 @@ Changed:
 Considered and left:
 
 - disabling smt (`nosmt`) as Firecracker recommends for tenant
-  separation: a host-owner's call, not a module default, since it costs
-  the second thread of every core. A warning naming it was added and
-  removed again on 2026-09-19: it fired on every rebuild, the only action
-  it offered cost half the machine's threads, and there was no way to
-  acknowledge it. The leak is real and reaches guest to host, so the
-  answer is more likely cpu pinning than `nosmt` — aws keeps smt on and
-  hands each tenant both siblings of a core. Issue #49 holds the sources
-  and the shape a fix would take
+  separation (`docs/prod-host-setup.md`, "Disable SMT"): a host-owner's
+  call, not a module default, since it costs the second thread of every
+  core. A warning naming it was added and removed again on 2026-09-19: it
+  fired on every rebuild, the only action it offered cost half the
+  machine's threads, and there was no way to acknowledge it. Revisited on
+  2026-11-29, with the sources in issue #49:
+  - L1TF and MDS are Intel-only. On Intel, L1TF, MDS, TAA and MMIO stale
+    data stay open across siblings with smt on; the kernel disables smt
+    for them only under `mitigations=auto,nosmt`
+    (`Documentation/admin-guide/hw-vuln/attack_vector_controls.rst`). On
+    AMD, VMSCAPE reaches host userspace across siblings unless STIBP is
+    always on (`hw-vuln/vmscape.rst`), TSA needs microcode
+    (`hw-vuln/attack_vector_controls.rst`; AMD-SB-7029,
+    https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7029.html),
+    and SRSO on family 0x19 needs no sibling, so smt does not change it
+    (`hw-vuln/srso.rst`)
+  - those are cpu bugs with kernel and microcode mitigations. Timing
+    channels across siblings, through the shared caches or AMD's
+    scheduler queues (SQUIP, Zen 1 to 4, AMD-SB-1039,
+    https://www.amd.com/en/resources/product-security/bulletin/amd-sb-1039.html),
+    have no kernel setting; the vendors' answer is constant-time code
+  - a host owner reads `/sys/devices/system/cpu/vulnerabilities/*`. No
+    line may say `Vulnerable`. On AMD, `spectre_v2` should include
+    `STIBP: always-on`, `tsa` should say `Mitigation: Clear CPU buffers`
+    and `spec_rstack_overflow` a `Mitigation:`. On Intel, `SMT vulnerable`
+    in `l1tf`, `mds`, `tsx_async_abort` or `mmio_stale_data` means the
+    sibling leak is open. Measured on 2026-11-29 on the owner's host, a
+    Ryzen 7 5700X on kernel 6.18.63: all three AMD lines as above, every
+    Intel line `Not affected`
+  - pinning stays the likelier fix, but bare `AllowedCPUs=` on the
+    microvm unit is not one: a cgroup v2 cpuset confines its own tasks and
+    reserves nothing, so the egress unit and every other host process
+    still run on the sibling. Exclusion takes a cpuset partition, which
+    `hw-vuln/l1tf.rst` calls "the proper mechanism"
+    (`Documentation/admin-guide/cgroup-v2.rst`, `cpuset.cpus.partition`):
+    a top-level `fencr.slice` with `CPUSetPartition=root`, systemd 261 and
+    later. A static per-sandbox cpu list fits fencr; a boot-time
+    `systemctl set-property` would change the host outside
+    `nixos-rebuild`. Kernel work on those cores, interrupts, softirqs,
+    per-cpu kthreads and the sandbox's own vmexits, stays exposed
+    (`hw-vuln/l1tf.rst`, "Guest VCPU confinement"); only `nosmt` closes it
+    (`hw-vuln/core-scheduling.rst`)
+  - the aws quote once cited for pinning, "CPU cores are never
+    simultaneously shared among customers", describes EC2 instances on
+    Nitro, not Firecracker hosts
+    (https://docs.aws.amazon.com/whitepapers/latest/security-design-of-aws-nitro-system/the-ec2-approach-to-preventing-side-channels.html)
 - the pci transport: microvm.nix passes `--enable-pci` to Firecracker
   1.13 and later, so the virtio devices ride the newer, larger pci
   transport rather than mmio, which fencr does not need. A flag cannot
