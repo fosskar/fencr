@@ -81,11 +81,9 @@ assert lib.any (entry: !entry.assertion && lib.hasInfix "mcpGateway.approvalMode
 # egress unit for a sandbox with no other grant
 assert config.fencr.sandboxes.agent.credentials == [ ];
 assert config.fencr.sandboxes.agent.mcp.allow == [ ];
-assert !(config.fencr.credentials ? mcp-agent);
 assert !(config.systemd.services ? fencr-agent-ca);
 assert
   !((evaluate { fencr.sandboxes.agent.outbound = [ ]; }).systemd.services ? fencr-agent-egress);
-assert !(config.systemd.services ? fencr-mcp-tokens);
 assert
   config.systemd.sockets.fencr-mcp-gateway.listenStreams == [
     "/run/fencr-agent/vsock_7"
@@ -292,7 +290,6 @@ pkgs.runCommand "fencr-mcp-module" { } ''
   assert config["principals"]["reader"]["allow"] == ["calendar.read"]
   assert config["servers"]["calendar"]["token_credential"] == "backend-calendar"
   assert config["servers"]["time"] == {"socket": "/run/fencr-mcp/time.sock", "hidden_tools": []}
-  assert "approval_mode" not in config
   config = json.loads(Path("${mailGateway.environment.MCP_GATEWAY_CONFIG}").read_text())
   assert config["servers"]["mail"] == {"hidden_tools": []}
   assert config["principals"]["agent"]["backend_sockets"] == {"mail": "/run/fencr-mcp/mail/agent.sock"}

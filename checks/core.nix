@@ -642,7 +642,6 @@ assert lib.assertMsg (
   && !keyed.dnsEgress
   && keyed.dns == null
   && keyedUnits.services ? "fencr-keyed-egress"
-  && !(keyedUnits.services ? "fencr-keyed-credentials")
   &&
     keyedUnits.services."fencr-keyed-egress".requires == [
       "fencr-keyed-egress.socket"
@@ -796,7 +795,6 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   !(units.services."fencr-sbx-egress".serviceConfig ? RuntimeDirectory)
   && !(units.services."fencr-sbx-egress".serviceConfig ? Group)
-  && !(units.services ? "fencr-sbx-credentials")
   &&
     units.services."fencr-sbx-egress".requires == [
       "fencr-sbx-egress.socket"

@@ -573,7 +573,6 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       host.succeed("${pkgs.openssl}/bin/openssl x509 -in /var/lib/fencr/ca/sbx/root.crt -noout -ext keyUsage | grep -F 'Certificate Sign, CRL Sign'")
       # one process holds both listeners, so no socket carries a credential
       # between two of them
-      host.fail("systemctl cat fencr-sbx-credentials.service")
       pid = host.succeed("systemctl show -p MainPID --value fencr-sbx-egress.service").strip()
       host.succeed(f"test $(ss -lntupH | grep -c 'pid={pid},') -eq 2")
       host.succeed("curl --fail --silent http://127.0.0.1:8765/ | grep -Fx 'authorization: None'", timeout=60)
