@@ -7,7 +7,7 @@
 [![nixbot](https://nixbot.fosskar.eu/badge/460332d5-0e2a-4b0f-abd5-94932856c103.svg)](https://nixbot.fosskar.eu/repos/github/fosskar/fencr)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat)](LICENSE)
 [![NixOS flake](https://img.shields.io/badge/NixOS-flake-5277C3?style=flat&logo=nixos&logoColor=white)](flake.nix)
-[![Firecracker](https://img.shields.io/badge/Firecracker-microVM-FF9900?style=flat)](https://firecracker-microvm.github.io/)
+[![microVM: Firecracker](https://img.shields.io/badge/microVM-Firecracker-FF9900?style=flat)](https://firecracker-microvm.github.io/)
 
 [Overview](#overview) • [Features](#features) • [Getting started](#getting-started) • [How it works](#how-it-works) • [Security](#security) • [Development](#development) • [Documentation](#documentation)
 
