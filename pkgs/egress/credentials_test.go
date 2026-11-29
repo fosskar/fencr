@@ -214,7 +214,7 @@ func TestTheAccessLogCarriesThePlaceholder(t *testing.T) {
 	log.SetOutput(&logged)
 	defer log.SetOutput(previous)
 	proxy := handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder"})})
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder", Substitute: true})})
 	proxy.ServeHTTP(httptest.NewRecorder(),
 		httptest.NewRequest(http.MethodGet, "https://api.test/v1/models/fencr-placeholder?key=fencr-placeholder", nil))
 	if strings.Contains(logged.String(), "api-secret") {
