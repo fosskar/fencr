@@ -260,9 +260,7 @@ in
       }
     ) (lib.filter (name: credentials ? ${name}) cfg.credentials);
 
-  # one source or the other, never both and never neither: the fetch unit
-  # owns the path a command writes, so a secretFile beside it would be
-  # overwritten rather than read
+  # one source or the other, never both and never neither
   credentialSecretError =
     credential:
     if (credential.secretFile or null) != null && (credential.secretCommand or null) != null then

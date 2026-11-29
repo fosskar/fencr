@@ -746,8 +746,7 @@ func printCheckpoints(sandbox *Sandbox) {
 }
 
 // btrfs clones only between files whose nodatacow attribute matches, and the
-// runner sets it on the image; checkpoint.nix carries it the same way. the
-// filesystem comes from the directory, which always exists, so a sandbox that has
+// runner sets it on the image. the filesystem comes from the directory, which always exists, so a sandbox that has
 // never started is a quiet "nothing to carry" rather than an error
 func nodatacow(dir, image string) (bool, error) {
 	filesystem, err := output(statBin, "-f", "-c", "%T", dir)

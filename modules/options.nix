@@ -51,7 +51,7 @@ in
             domain = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = null;
-              example = "mcp.fencr";
+              example = "api.fencr";
               description = ''
                 the name a sandbox calls. it resolves to the host, where the
                 credential's proxy answers with a certificate from the

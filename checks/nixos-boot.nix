@@ -610,7 +610,7 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # "querytoken-9f3" is 14, the placeholder 30
       host.succeed(f"{ssh} 'systemctl show ingress.service --property=Environment' | grep -F 'FENCR_TEST_KEY=${placeholder}'", timeout=60)
       host.succeed(f"{ssh} 'curl --fail --silent --max-time 10 \"https://api2.test/?key=${queryPlaceholder}\"' | grep -Fx 'key-length: 14'", timeout=60)
-      # and in a request body, which the caddy proxy could not reach
+      # and in a request body
       host.succeed(f"{ssh} 'curl --fail --silent --max-time 10 -d \"{{\\\"key\\\":\\\"${queryPlaceholder}\\\"}}\" https://api2.test/' | grep -Fx 'body-length: 24'", timeout=60)
       # and the value never comes back: this upstream echoes what it received,
       # so the guest reads its own placeholder where the secret would have been
