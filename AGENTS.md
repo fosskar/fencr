@@ -295,8 +295,7 @@ nix flake check
   `pkgs/mcp-gateway/gateway_test.go`, which starts the gateway as its own
   process on sockets passed as systemd passes them, against a fake `url` and
   stdio backend, covering authorization, session isolation, backend session
-  reuse and its per-principal keying, retries and both backend transports.
-  `FENCR_MCP_GATEWAY` runs the same cases against another executable. `checks/mcp-module.nix` verifies gateway
+  reuse and its per-principal keying, retries and both backend transports. `checks/mcp-module.nix` verifies gateway
   options, credentials, unit wiring and validation.
 - `checks/nixos-module.nix` asserts host/guest module wiring; its flake check
   builds the resulting NixOS toplevel, not just evaluation.

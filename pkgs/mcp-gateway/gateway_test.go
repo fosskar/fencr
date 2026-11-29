@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,22 +17,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
 
 // each test runs the gateway as its own process, handed its sockets the way
-// systemd hands them. FENCR_MCP_GATEWAY names another executable to run in
-// its place, so the same cases can hold another implementation to account
+// systemd hands them
 const helper = "FENCR_MCP_GATEWAY_TEST_HELPER"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(helper) != "" {
 		os.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid()))
-		if external := os.Getenv("FENCR_MCP_GATEWAY"); external != "" {
-			log.Fatal(syscall.Exec(external, []string{external}, os.Environ()))
-		}
 		main()
 		return
 	}
@@ -495,9 +489,6 @@ func TestSessionCannotCrossPrincipals(t *testing.T) {
 	clients["agent"].request(session, "tools/list", nil)
 	// systemd passes no socket outside the principals', so only a request
 	// handed in by hand can arrive on one
-	if os.Getenv("FENCR_MCP_GATEWAY") != "" {
-		return
-	}
 	handler, err := newGateway(&h.config)
 	if err != nil {
 		t.Fatal(err)
