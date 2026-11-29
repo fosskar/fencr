@@ -206,7 +206,15 @@ Changed:
   escaped the process's cgroup on its 5.10 host kernel; "starting with
   kernel 5.12 the Firecracker cgroup is inherited", and every host fencr
   runs on is past that. Faster on nvme, and only 1.17's `discard` needs
-  `Sync`
+  `Sync`. Since 2026-11-29 the state drive is on `Sync` with `discard`
+  by default (issue 21): the guest's weekly `fstrim.timer`, on in
+  nixpkgs, punches holes in `state.img`, so space the guest frees returns
+  to the host and deleted data stops surviving in later checkpoints. The
+  seccomp filter already allowed the hole punch on the vmm thread, and
+  the guest could already reach the discard parser. The cost: `Sync`
+  serves one request at a time on the vmm thread, which also runs net and
+  vsock, unmeasured; `discard = false` keeps `Async`. The store drive is
+  read-only, which Firecracker refuses discard for, and stays `Async`
 - a virtio-rng: `firecracker.extraConfig.entropy`, so the guest's
   randomness does not rest on rdrand and jitter alone
 - the microvm unit runs in an empty read-only root: `TemporaryFileSystem=/:ro`

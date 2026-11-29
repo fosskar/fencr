@@ -37,6 +37,7 @@ in
     memoryMax = null;
     stateSize = 32768;
     diskBandwidth = null;
+    discard = true;
     networkBandwidth = null;
     maxConnections = 2048;
     checkpoints = {
@@ -203,6 +204,7 @@ in
     "credentialDomains"
     "credentialEnv"
     "credentialPlaceholders"
+    "discard"
     "diskBandwidth"
     "dns"
     "hostIp"
@@ -352,6 +354,7 @@ in
         stateSize
         cpuQuota
         diskBandwidth
+        discard
         networkBandwidth
         maxConnections
         checkpoints

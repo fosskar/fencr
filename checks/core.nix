@@ -276,6 +276,7 @@ assert lib.assertMsg (
       maxConnections = 16;
       diskBandwidth = 200;
       networkBandwidth = 50;
+      discard = false;
     };
   in
   lib.hasInfix cap (core.forwardRules resolved)
@@ -285,6 +286,8 @@ assert lib.assertMsg (
   && resolved.networkBandwidth == null
   && capped.diskBandwidth == 200
   && capped.networkBandwidth == 50
+  && resolved.discard
+  && !capped.discard
 ) "core check: the resource caps are not rendered";
 # the sandbox's own unit is the guest's resolver either way: it answers with the
 # bridge address where there is a name to judge, and relays to the host's
@@ -495,6 +498,7 @@ assert lib.assertMsg (
     "credentialDomains"
     "credentialEnv"
     "credentialPlaceholders"
+    "discard"
     "diskBandwidth"
     "dns"
     "hostIp"

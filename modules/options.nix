@@ -256,6 +256,16 @@ in
                 disk unlimited.
               '';
             };
+            discard = lib.mkOption {
+              type = lib.types.bool;
+              default = core.defaults.discard;
+              description = ''
+                let the guest's fstrim punch holes in the state image, so space the
+                guest frees returns to the host. needs firecracker's Sync engine on
+                that drive, which serves one request at a time; false keeps the
+                runner's engine. discards are not metered by diskBandwidth.
+              '';
+            };
             networkBandwidth = lib.mkOption {
               type = lib.types.nullOr lib.types.ints.positive;
               default = core.defaults.networkBandwidth;

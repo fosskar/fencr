@@ -157,6 +157,7 @@ Default resources and the options that change them:
 | `cpuQuota`, `memoryMax` | `400%`, guest memory plus 512 MiB |
 | `stateSize` | 32768 MiB sparse root disk |
 | `diskBandwidth`, `networkBandwidth` | Unset; configure in MiB/s |
+| `discard` | Enabled: the guest's weekly trim returns freed space to the host; the state drive uses Firecracker's `Sync` engine |
 | `maxConnections` | 2048 per connection-counting firewall chain |
 | `checkpoints.onStop`, `checkpoints.keep` | Enabled, five automatic checkpoints of each kind |
 | `checkpoints.interval` | Unset; for example `"hourly"` |
