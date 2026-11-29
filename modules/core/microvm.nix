@@ -56,6 +56,12 @@ in
             if [ -e ${image} ] && [ "$(${pkgs.coreutils}/bin/stat -c %s ${image})" -lt $((${toString instance.stateSize} * 1048576)) ]; then
               ${pkgs.coreutils}/bin/truncate -s ${toString instance.stateSize}M ${image}
             fi
+            # udev hands /dev/kvm to group kvm after the module loads, on a busy boot after this unit starts
+            n=0
+            until [ -w /dev/kvm ] || [ "$n" -ge 60 ]; do
+              ${pkgs.coreutils}/bin/sleep 0.5
+              n=$((n + 1))
+            done
           '';
           # firecracker reopens its log path; journald's socket cannot be reopened as a file
           ExecStart = pkgs.writeShellScript "fencr-${instance.name}-run" ''

@@ -242,7 +242,8 @@ configuration, SSH access and the checkpoint commands.
   are redirected to the sandbox's own egress unit. It answers A queries with the
   bridge address for domain grants and relays queries for `"internet"`. KSM is disabled. The microvm unit runs as
   the sandbox's user with `/dev/kvm` and `/dev/net/tun` as its explicit `DeviceAllow` entries; group
-  `kvm` is for those two. The unit's root is an empty read-only tmpfs with the store, the
+  `kvm` is for those two. Its `ExecStartPre` waits up to 30 seconds for a
+  writable `/dev/kvm`, since udev sets the group after the module loads. The unit's root is an empty read-only tmpfs with the store, the
   run directory and the state directory bound in, which is what Firecracker's
   jailer builds with its chroot. On x86_64, a CPU template hides vmx and svm from the guest. Stopping presses the guest's vsock power
   button (port 4), which reboots, because Firecracker exits on CPU reset.
@@ -307,7 +308,7 @@ nix flake check
   the per-sandbox vsock sockets, the gateway's call log, a gateway restart,
   and blocked direct gateway/backend access.
   It checks guest-local logs, serial suppression, Firecracker diagnostics,
-  API permissions, and bounded `fencr status` behavior with a stopped VMM
+  API permissions, a start that waits for `/dev/kvm`, and bounded `fencr status` behavior with a stopped VMM
   process (`SIGSTOP`, then `SIGCONT`), without changing systemd's active state.
   Its timeout is 1800 seconds; `nix flake check` includes this integration
   test.
