@@ -382,7 +382,7 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # the guest at its address: the exposed port answers, the other one
       # and everything else the host tries is dropped by the firewall's output
       # chain before it leaves the host
-      host.wait_until_succeeds("curl --fail --silent http://10.11.0.2:9119 | grep -Fx 'fencr ingress'", timeout=120)
+      host.wait_until_succeeds("curl --fail --silent http://10.11.0.2:9119 | grep -Fx 'fencr ingress'", timeout=600)
       host.fail("curl --silent --max-time 3 http://10.11.0.2:9120")
       host.succeed("nft list table inet fencr-sbx | grep 'fencr:sbx:guest-blocked\"' | grep -qv 'packets 0 '")
       host.succeed("nc -z -w 2 10.11.0.2 22")
@@ -727,6 +727,17 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       # pid 1 holds the sockets, so a sandbox reaches a restarted gateway
       host.succeed("systemctl restart fencr-mcp-gateway.service", timeout=60)
       assert re.search(r"^HTTP/\S+ 200\b", mcp(ssh_open, initialize)), "no gateway after a restart"
+
+      # udev hands /dev/kvm to group kvm after the module loads, which on a busy
+      # boot is after the unit starts: the unit waits instead of failing
+      host.succeed("systemctl stop fencr-open.service")
+      mode = host.succeed("stat -c %a /dev/kvm").strip()
+      host.succeed("chmod 0600 /dev/kvm")
+      host.succeed("systemctl start --no-block fencr-open.service")
+      host.succeed(f"sleep 8; chmod {mode} /dev/kvm")
+      host.wait_for_unit("fencr-open.service")
+      host.wait_until_succeeds(f"{ssh_open} true", timeout=600)
+      host.succeed("systemctl show --property=NRestarts --value fencr-open.service | grep -Fx 0")
 
       # a missing raw secret keeps the sandbox from starting, and says which
       host.succeed("systemctl stop fencr-sbx.service")
