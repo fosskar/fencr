@@ -187,3 +187,27 @@ deny list does enforce it and where a host's own `IPAddressAllow` carve-out
 still counts — `checks/nixos-boot.nix` relies on exactly such a carve-out to
 stand in for the public internet. A `blocked` that is empty or unparseable
 fails the unit at startup rather than quietly restoring the old reach.
+
+## 2026-11-29: crypto/tls reads the client hello
+
+`sni.go` had its own client hello parser, and a credential's domain was
+then read a second time by `crypto/tls` when the unit ended the tls. Two
+parsers judged one hello, and the first took the first `server_name` it
+found. `readClientHello` now runs `tls.Server` over the guest's bytes with
+`GetConfigForClient` capturing the name and aborting the handshake, the
+technique of `inetaf/tcpproxy`, reimplemented in a few lines. Every byte
+`crypto/tls` read is replayed unchanged, to the splice or the terminator,
+and nothing is written to the guest. `hostName` still restricts the name
+before it reaches the journal.
+
+Refused now, and read before: a duplicate extension of any type, two host
+names in one `server_name`, a name with a trailing dot, a record over the
+16 KiB tls allows, a first record whose version is not tls, a malformed
+encrypted client hello extension, and a hello with any field `crypto/tls`
+cannot decode, such as bytes after the extensions. Read now, and refused
+before: a `server_name` whose list holds an entry of another name type
+beside the host name, which `crypto/tls` skips.
+
+An encrypted client hello is judged by the outer hello's public name, as
+it was before; the limit above stating that such a connection has no name
+was wrong.
