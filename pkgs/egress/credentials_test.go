@@ -2,9 +2,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -438,5 +446,64 @@ func TestTheAccessLogBoundsWhatTheGuestSent(t *testing.T) {
 	proxy.ServeHTTP(httptest.NewRecorder(), request)
 	if logged.Len() > 4096 || !strings.Contains(logged.String(), "(1048577 bytes)") {
 		t.Fatalf("logged %d bytes: %.200s", logged.Len(), logged.String())
+	}
+}
+
+// routing hands the terminator only credential domains; the authority
+// holds to that itself, so a name outside them gets no certificate
+func TestTheAuthoritySignsOnlyCredentialDomains(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", directory)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "fencr test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		"ca.crt": {Type: "CERTIFICATE", Bytes: der},
+		"ca.key": {Type: "EC PRIVATE KEY", Bytes: encoded},
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), pem.EncodeToMemory(block), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer, err := loadAuthority(map[string]bool{"api.test": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"api.test":       true,
+		"API.test":       true,
+		"other.test":     false,
+		"x.api.test":     false,
+		"api.test.other": false,
+		"":               false,
+	} {
+		issued, err := signer.certificate(&tls.ClientHelloInfo{ServerName: name})
+		if err != nil {
+			if want {
+				t.Errorf("%q: %v", name, err)
+			}
+			continue
+		}
+		if !want || issued.Leaf.DNSNames[0] != "api.test" {
+			t.Errorf("%q: a certificate for %v", name, issued.Leaf.DNSNames)
+		}
 	}
 }

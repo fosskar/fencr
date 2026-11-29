@@ -400,13 +400,16 @@ func clipped(text string, limit int) string {
 // the host's authority, signing one certificate per domain the sandbox calls,
 // kept for the life of the process
 type authority struct {
-	cert  *x509.Certificate
-	key   any
-	mu    sync.Mutex
-	certs map[string]*tls.Certificate
+	cert *x509.Certificate
+	key  any
+	// the credential domains, lower case; routing hands over no other name,
+	// and the authority signs no other should that change
+	domains map[string]bool
+	mu      sync.Mutex
+	certs   map[string]*tls.Certificate
 }
 
-func loadAuthority() (*authority, error) {
+func loadAuthority(domains map[string]bool) (*authority, error) {
 	dir := os.Getenv("CREDENTIALS_DIRECTORY")
 	if dir == "" {
 		return nil, fmt.Errorf("CREDENTIALS_DIRECTORY is unset")
@@ -419,13 +422,13 @@ func loadAuthority() (*authority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &authority{cert: cert, key: pair.PrivateKey, certs: map[string]*tls.Certificate{}}, nil
+	return &authority{cert: cert, key: pair.PrivateKey, domains: domains, certs: map[string]*tls.Certificate{}}, nil
 }
 
 func (a *authority) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	name := strings.ToLower(hello.ServerName)
-	if name == "" {
-		return nil, fmt.Errorf("no server name")
+	if !a.domains[name] {
+		return nil, fmt.Errorf("no credential for %q", name)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

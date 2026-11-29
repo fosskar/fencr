@@ -328,3 +328,14 @@ and a `vendorHash`, and session handling that follows the Go SDK where the
 Python workarounds made assumptions. A Go gateway on the standard library
 alone was the fallback; it would track sessions, SSE and version
 negotiation itself while MCP's transport keeps changing.
+
+## 2026-11-29: the authority signs credential domains alone
+
+The egress unit's authority minted a certificate for whatever server name
+the terminator handed it. Only routing kept that to credential domains:
+`route` hands a connection to the terminator when its name is in the
+intercept set, and every other name is spliced or refused. A change there,
+or a hello read differently on the two paths, would have let the guest
+obtain a certificate its own trust store accepts for any name.
+`authority.certificate` now holds the intercept set itself and refuses
+any other name, so the boundary does not rest on routing alone.
