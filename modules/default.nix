@@ -106,6 +106,13 @@ in
         })
         (
           lib.concatMap (instance: instance.errors) (lib.attrValues resolvedInstances)
+          ++ core.credentialErrors (
+            removeAttrs config.fencr.credentials (
+              lib.unique (
+                lib.concatMap (instance: map (c: c.name) instance.credentials) (lib.attrValues resolvedInstances)
+              )
+            )
+          )
           ++ core.hostErrors resolvedInstances
           ++ core.nameErrors nameClaims
         )
@@ -138,7 +145,17 @@ in
             && config.systemd.services ? dhcpcd
             && config.networking.nameservers == [ ]
           )
-          "fencr: networkd turns on systemd-resolved, which cannot take the dns servers dhcpcd learns; set networking.nameservers or networking.useNetworkd = true.";
+          "fencr: networkd turns on systemd-resolved, which cannot take the dns servers dhcpcd learns; set networking.nameservers or networking.useNetworkd = true."
+      ++
+        lib.optional
+          (
+            instances != { }
+            && (
+              (config.boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" or 0) == 1
+              || (config.boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" or false) == true
+            )
+          )
+          "fencr: net.ipv4.ip_nonlocal_bind is enabled; egress host-address checks rely on local bind failures and cannot distinguish host-owned addresses while it is on.";
 
     environment.systemPackages = lib.mkIf (instances != { }) [ cli ];
 
@@ -156,18 +173,26 @@ in
       ) resolvedInstances
     );
 
-    # permitopen bounds only the channels a client opens; a listener on the
-    # host's loopback (-R) would receive what fencr's units send there
+    # permitopen in authorized_keys is defense-in-depth; enforce PermitOpen and
+    # forwarding restrictions per jump account in sshd_config too so an
+    # authorized_keys mistake cannot widen a jump account to loopback or LAN
     services.openssh.extraConfig = lib.mkIf (instances != { }) (
-      lib.mkAfter ''
-        Match User ${core.jumpUserOf "*"}
-          AllowTcpForwarding local
-          AllowStreamLocalForwarding no
-          PermitListen none
-          AllowAgentForwarding no
-          X11Forwarding no
-          PermitTunnel no
-      ''
+      lib.mkAfter (
+        lib.concatStrings (
+          lib.mapAttrsToList (name: cfg: ''
+            Match User ${core.jumpUserOf name}
+              AllowTcpForwarding local
+              PermitOpen ${cfg.ip}:22
+              AllowStreamLocalForwarding no
+              PermitListen none
+              AllowAgentForwarding no
+              PermitTTY no
+              PermitUserRC no
+              X11Forwarding no
+              PermitTunnel no
+          '') resolvedInstances
+        )
+      )
     );
 
     users.groups = forEachInstance (name: _: { ${core.jumpUserOf name} = { }; });

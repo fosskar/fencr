@@ -186,7 +186,7 @@ leaves the value in fewer places.
 
 Either way, an upstream that echoes a request back would hand the guest the
 real value in its reply, so the proxy rewrites it to the placeholder on the
-way out: response headers, and bodies up to 1 MiB. For a value stored as
+way out: response headers, trailers, and streamed response bodies. For a value stored as
 `Bearer <key>`, the key alone is rewritten too.
 
 Raw `secrets` are the other door, for keys a program must hold itself. They

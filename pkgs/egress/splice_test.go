@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -12,11 +13,7 @@ import (
 // allows for a credential's upstream, and the sandbox's own subnet, which
 // IPAddressAllow has to carry so the guest stays reachable
 func TestLoopbackAndTheVmsOwnSubnetAreNotDialled(t *testing.T) {
-	_, subnet, err := net.ParseCIDR("10.11.0.0/26")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocked := []*net.IPNet{subnet}
+	blocked := []netip.Prefix{netip.MustParsePrefix("10.11.0.0/26")}
 	for _, test := range []struct {
 		resolved []string
 		want     []string

@@ -12,13 +12,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -42,18 +43,155 @@ type config struct {
 	Principals map[string]*principal `json:"principals"`
 }
 
+var errBadPattern = errors.New("syntax error in pattern")
+
+// matchGlob matches fnmatch-style globs (*, ?, [abc], [!a-z]) where * and ?
+// match any character including '/', and '\' is literal (no escape divergence
+// with Nix's reaches() check)
+func matchGlob(pattern, name string) (bool, error) {
+	if err := validateGlob(pattern); err != nil {
+		return false, err
+	}
+	return matchGlobValidated(pattern, name), nil
+}
+
+func validateGlob(pattern string) error {
+	for i := 0; i < len(pattern); {
+		if pattern[i] == '[' {
+			end, err := parseClassEnd(pattern, i+1)
+			if err != nil {
+				return err
+			}
+			i = end + 1
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(pattern[i:])
+		i += size
+	}
+	return nil
+}
+
+func parseClassEnd(pattern string, start int) (int, error) {
+	i := start
+	if i < len(pattern) && (pattern[i] == '!' || pattern[i] == '^') {
+		i++
+	}
+	if i >= len(pattern) {
+		return 0, errBadPattern
+	}
+	// a leading ']' inside a class is literal
+	if pattern[i] == ']' {
+		i++
+	}
+	for i < len(pattern) {
+		if pattern[i] == ']' {
+			return i, nil
+		}
+		r, size := utf8.DecodeRuneInString(pattern[i:])
+		i += size
+		if i+1 < len(pattern) && pattern[i] == '-' && pattern[i+1] != ']' {
+			hi, hiSize := utf8.DecodeRuneInString(pattern[i+1:])
+			if hi < r {
+				return 0, errBadPattern
+			}
+			i += 1 + hiSize
+		}
+	}
+	return 0, errBadPattern
+}
+
+func matchClass(class string, r rune) bool {
+	negate := false
+	if len(class) > 0 && (class[0] == '!' || class[0] == '^') {
+		negate = true
+		class = class[1:]
+	}
+	matched := false
+	for i := 0; i < len(class); {
+		lo, size := utf8.DecodeRuneInString(class[i:])
+		i += size
+		hi := lo
+		if i < len(class) && class[i] == '-' && i+1 < len(class) {
+			var hiSize int
+			hi, hiSize = utf8.DecodeRuneInString(class[i+1:])
+			i += 1 + hiSize
+		}
+		if r >= lo && r <= hi {
+			matched = true
+		}
+	}
+	return matched != negate
+}
+
+func matchGlobValidated(pattern, name string) bool {
+	pi, ni := 0, 0
+	starP, starN := -1, -1
+	for ni < len(name) {
+		if pi < len(pattern) {
+			switch pattern[pi] {
+			case '*':
+				starP, starN = pi, ni
+				pi++
+				continue
+			case '?':
+				_, size := utf8.DecodeRuneInString(name[ni:])
+				pi++
+				ni += size
+				continue
+			case '[':
+				end, _ := parseClassEnd(pattern, pi+1)
+				r, size := utf8.DecodeRuneInString(name[ni:])
+				if matchClass(pattern[pi+1:end], r) {
+					pi = end + 1
+					ni += size
+					continue
+				}
+			default:
+				pr, pSize := utf8.DecodeRuneInString(pattern[pi:])
+				nr, nSize := utf8.DecodeRuneInString(name[ni:])
+				if pr == nr {
+					pi += pSize
+					ni += nSize
+					continue
+				}
+			}
+		}
+		if starP >= 0 {
+			_, size := utf8.DecodeRuneInString(name[starN:])
+			starN += size
+			ni = starN
+			pi = starP + 1
+			continue
+		}
+		return false
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
+}
+
 func matches(name string, patterns []string) bool {
 	for _, pattern := range patterns {
 		// newGateway refused malformed patterns
-		if ok, _ := path.Match(pattern, name); ok {
+		if ok, _ := matchGlob(pattern, name); ok {
 			return true
 		}
 	}
 	return false
 }
 
+func visible(text string) string {
+	quoted := strconv.QuoteToGraphic(text)
+	return quoted[1 : len(quoted)-1]
+}
+
 func secret(name string) (string, error) {
-	value, err := os.ReadFile(filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), name))
+	dir := os.Getenv("CREDENTIALS_DIRECTORY")
+	if dir == "" {
+		return "", errors.New("CREDENTIALS_DIRECTORY is unset")
+	}
+	value, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return "", err
 	}
@@ -121,6 +259,7 @@ type key struct{ principal, server string }
 type slot struct {
 	sync.Mutex
 	session *mcp.ClientSession
+	active  int
 	used    time.Time
 }
 
@@ -128,8 +267,8 @@ type slot struct {
 // principal, so a session never carries one sandbox's state to another.
 // opened on first use, so a backend that is down cannot keep the gateway
 // from starting and every mcp-enabled sandbox from its other backends.
-// dropped on the first call past the window, so a restarted backend heals
-// without any reconnect logic of its own
+// active calls keep a session pinned; idle sessions past idleWindow are closed
+// both on next use and by a background reaper so stdio backends do not linger
 type sessions struct {
 	mu    sync.Mutex
 	slots map[key]*slot
@@ -148,7 +287,8 @@ func (s *sessions) acquire(ctx context.Context, k key, backend *server) (*mcp.Cl
 	slot := s.slot(k)
 	slot.Lock()
 	defer slot.Unlock()
-	if slot.session != nil && time.Since(slot.used) < idleWindow {
+	if slot.session != nil && (slot.active > 0 || time.Since(slot.used) < idleWindow) {
+		slot.active++
 		slot.used = time.Now()
 		return slot.session, nil
 	}
@@ -160,8 +300,18 @@ func (s *sessions) acquire(ctx context.Context, k key, backend *server) (*mcp.Cl
 	if err != nil {
 		return nil, err
 	}
-	slot.session, slot.used = session, time.Now()
+	slot.session, slot.active, slot.used = session, 1, time.Now()
 	return session, nil
+}
+
+func (s *sessions) release(k key, session *mcp.ClientSession) {
+	slot := s.slot(k)
+	slot.Lock()
+	defer slot.Unlock()
+	if slot.session == session && slot.active > 0 {
+		slot.active--
+		slot.used = time.Now()
+	}
 }
 
 func (s *sessions) discard(k key, session *mcp.ClientSession) {
@@ -170,7 +320,33 @@ func (s *sessions) discard(k key, session *mcp.ClientSession) {
 	defer slot.Unlock()
 	if slot.session == session {
 		slot.session = nil
+		slot.active = 0
 		session.Close()
+	}
+}
+
+func (s *sessions) reap(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.reapOnce()
+	}
+}
+
+func (s *sessions) reapOnce() {
+	s.mu.Lock()
+	snapshot := make([]*slot, 0, len(s.slots))
+	for _, sl := range s.slots {
+		snapshot = append(snapshot, sl)
+	}
+	s.mu.Unlock()
+	for _, sl := range snapshot {
+		sl.Lock()
+		if sl.session != nil && sl.active == 0 && time.Since(sl.used) >= idleWindow {
+			sl.session.Close()
+			sl.session = nil
+		}
+		sl.Unlock()
 	}
 }
 
@@ -184,7 +360,9 @@ func (s *sessions) call(ctx context.Context, k key, backend *server, retry bool,
 		if err != nil {
 			return err
 		}
-		if err = action(session); err == nil {
+		err = action(session)
+		s.release(k, session)
+		if err == nil {
 			return nil
 		}
 		s.discard(k, session)
@@ -194,15 +372,19 @@ func (s *sessions) call(ctx context.Context, k key, backend *server, retry bool,
 	}
 }
 
-// sessions one principal may hold at once; the gateway is shared by every
-// mcp-enabled sandbox, and each session is a transport and a server task
-const maxSessions = 16
+// per-principal limits: the gateway is shared by every mcp-enabled sandbox
+const (
+	maxSessions    = 16
+	maxInFlight    = 32
+	maxRequestBody = 4 << 20
+)
 
 type front struct {
-	server  *mcp.Server
-	handler http.Handler
-	mu      sync.Mutex
-	opening int
+	server   *mcp.Server
+	handler  http.Handler
+	inFlight chan struct{}
+	mu       sync.Mutex
+	opening  int
 }
 
 type gateway struct {
@@ -298,13 +480,13 @@ func (g *gateway) callTool(ctx context.Context, name string, p *principal, param
 		return err
 	})
 	if err != nil {
-		log.Printf("%s: called %s.%s: failed: %v", name, serverName, tool, err)
-		return failed(err.Error())
+		log.Printf("%s: called %s.%s: failed: %v", name, serverName, visible(tool), err)
+		return failed("MCP backend call failed")
 	}
 	if result.IsError {
-		log.Printf("%s: called %s.%s: error", name, serverName, tool)
+		log.Printf("%s: called %s.%s: error", name, serverName, visible(tool))
 	} else {
-		log.Printf("%s: called %s.%s", name, serverName, tool)
+		log.Printf("%s: called %s.%s", name, serverName, visible(tool))
 	}
 	return result
 }
@@ -331,21 +513,23 @@ func (g *gateway) serverFor(name string, p *principal) *mcp.Server {
 func newGateway(c *config) (http.Handler, error) {
 	for _, backend := range c.Servers {
 		for _, pattern := range backend.HiddenTools {
-			if _, err := path.Match(pattern, ""); err != nil {
+			if _, err := matchGlob(pattern, ""); err != nil {
 				return nil, fmt.Errorf("hidden_tools pattern %q: %w", pattern, err)
 			}
 		}
 	}
 	g := &gateway{config: c, sessions: &sessions{slots: map[key]*slot{}}, fronts: map[string]*front{}}
+	go g.sessions.reap(idleWindow / 2)
 	for name, p := range c.Principals {
 		for _, pattern := range p.Allow {
-			if _, err := path.Match(pattern, ""); err != nil {
+			if _, err := matchGlob(pattern, ""); err != nil {
 				return nil, fmt.Errorf("%s: allow pattern %q: %w", name, pattern, err)
 			}
 		}
 		server := g.serverFor(name, p)
 		g.fronts[p.Socket] = &front{
-			server: server,
+			server:   server,
+			inFlight: make(chan struct{}, maxInFlight),
 			handler: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 				JSONResponse:   true,
 				SessionTimeout: 30 * time.Minute,
@@ -366,6 +550,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	select {
+	case f.inFlight <- struct{}{}:
+		defer func() { <-f.inFlight }()
+	default:
+		http.Error(w, "Too Many Requests: concurrent request limit", http.StatusTooManyRequests)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	// each principal owns a separate session registry, so the sdk finds
 	// the principal's own session or answers 404
 	if r.Header.Get("Mcp-Session-Id") != "" {
@@ -419,6 +611,7 @@ func run() error {
 	var listeners []net.Listener
 	var paths, sockets []string
 	for fd := 3; fd < 3+count; fd++ {
+		syscall.CloseOnExec(fd)
 		file := os.NewFile(uintptr(fd), "listen")
 		listener, err := net.FileListener(file)
 		file.Close()
@@ -440,8 +633,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handler}
-	errs := make(chan error)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	errs := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		go func() { errs <- server.Serve(listener) }()
 	}

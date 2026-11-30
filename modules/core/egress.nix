@@ -10,6 +10,7 @@ let
     egressHardening
     specialUseNetworks
     upstreamHost
+    isLoopbackUpstream
     domainPatternError
     unitsOf
     placeholderOf
@@ -21,6 +22,12 @@ let
     egressTlsPort
     parseAllow
     reloadUnit
+    credentialId
+    caMemberNames
+    credentialDomainError
+    credentialUpstreamError
+    credentialSecretError
+    credentialAllowErrors
     ;
   # the socket a credential's resolver listens on, which is what
   # LoadCredential reads instead of a file
@@ -129,9 +136,12 @@ in
   reloadUnits =
     pkgs: instances:
     let
-      granted = lib.filter (instance: instance.credentials != [ ]) (lib.attrValues instances);
       # only a file can be watched; a resolver's socket is read afresh every
-      # time the unit that needs it starts
+      # time the unit that needs it starts. sandboxes holding only command
+      # credentials need not be restarted when a file changes
+      hasSecretFile =
+        instance: lib.any (credential: (credential.secretCommand or null) == null) instance.credentials;
+      granted = lib.filter hasSecretFile (lib.attrValues instances);
       files = lib.unique (
         lib.concatMap (
           instance:
@@ -236,6 +246,48 @@ in
       host = builtins.match "https?://([^/:]+).*" upstream;
     in
     if host == null then null else builtins.head host;
+
+  isLoopbackUpstream =
+    upstream: builtins.match "http://127[.]0[.]0[.]1(:[0-9]+)?(/.*)?" upstream != null;
+
+  # public upstreams must use TLS so credentials never leave the host in
+  # cleartext; plain HTTP is admitted only on host IPv4 loopback
+  credentialUpstreamError =
+    credential:
+    let
+      upstream = credential.upstream or "";
+      https = builtins.match "https://([^/:?#]+)(:[0-9]+)?(/.*)?" upstream != null;
+    in
+    if https || isLoopbackUpstream upstream then
+      null
+    else
+      "credential \"${credential.name}\": upstream \"${upstream}\" must be an https:// URL or plain http://127.0.0.1:<port>";
+
+  # validate every declared credential on the host, including ungranted ones
+  # (which may still declare secretCommand and spawn a resolver socket)
+  credentialErrors =
+    credentials:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: raw:
+        let
+          credential = raw // {
+            inherit name;
+            domain = if (raw.domain or null) != null then raw.domain else upstreamHost (raw.upstream or "");
+          };
+        in
+        lib.optional (
+          !credentialId name
+        ) "credential name \"${name}\" contains characters unsupported by systemd credentials"
+        ++ lib.optional (lib.elem name caMemberNames) "credential name \"${name}\" is reserved for the authority"
+        ++ lib.filter (error: error != null) [
+          (credentialUpstreamError credential)
+          (credentialDomainError credential)
+          (credentialSecretError credential)
+        ]
+        ++ credentialAllowErrors credential
+      ) credentials
+    );
 
   # the value the guest is given in place of the credential: not a secret,
   # so it may sit in the store, and derived from the sandbox and the credential
@@ -384,12 +436,15 @@ in
           lib.mapAttrsToList (member: path: "${member}:${path}") (caMembersOf cfg.name)
         );
       # checked before egressHardening's deny list, so it names only what that
-      # would otherwise take: the guest's own subnet, a loopback upstream and
-      # resolved's stub. the internet needs no entry
-      IPAddressAllow = [
-        "127.0.0.1/32"
-        "127.0.0.53/32"
-        cfg.subnet
-      ];
+      # would otherwise take: a loopback upstream when actually configured,
+      # resolved's stub, and the guest's own subnet. the internet needs no entry
+      IPAddressAllow =
+        lib.optional (lib.any (
+          credential: isLoopbackUpstream credential.upstream
+        ) cfg.credentials) "127.0.0.1/32"
+        ++ [
+          "127.0.0.53/32"
+          cfg.subnet
+        ];
     };
 }

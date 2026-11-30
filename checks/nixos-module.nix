@@ -11,6 +11,14 @@ in
 
   assertions = [
     {
+      assertion =
+        lib.hasInfix "Match User fencr-jump-sbx" config.services.openssh.extraConfig
+        && lib.hasInfix "PermitOpen 10.11.0.2:22" config.services.openssh.extraConfig
+        && lib.hasInfix "Match User fencr-jump-sealed" config.services.openssh.extraConfig
+        && lib.hasInfix "PermitOpen 10.11.1.2:22" config.services.openssh.extraConfig;
+      message = "nixos module check: sshd_config does not enforce per-sandbox PermitOpen for jump accounts";
+    }
+    {
       assertion = lib.hasInfix "HostKeyAlias sbx" config.programs.ssh.extraConfig;
       message = "nixos module check: the host key is keyed by address, which a later sandbox can reuse";
     }

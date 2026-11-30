@@ -40,7 +40,7 @@ func TestSharedDomainCredentials(t *testing.T) {
 	zen := &credential{Name: "zen", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Allow: []rule{{Path: "/zen/v1/*"}}}
 	goProvider := &credential{Name: "go", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Allow: []rule{{Path: "/zen/go/v1/*"}}}
 	for _, candidates := range [][]*credential{{zen, goProvider}, {goProvider, zen}, {zen}, {goProvider}} {
-		proxy := handler(map[string][]*credential{"opencode.ai": prepared(t, candidates...)})
+		proxy := handler(map[string][]*credential{"opencode.ai": prepared(t, candidates...)}, nil)
 		for _, test := range []struct {
 			path string
 			name string
@@ -93,7 +93,7 @@ func TestAmbiguousCredentialsAreRefused(t *testing.T) {
 		{{Name: "first", Upstream: upstream.URL, Allow: []rule{{Path: "/zen/*"}}}, {Name: "second", Upstream: upstream.URL, Allow: []rule{{Path: "/zen/go/v1/*"}}}},
 	} {
 		response := httptest.NewRecorder()
-		handler(map[string][]*credential{"opencode.ai": prepared(t, candidates...)}).ServeHTTP(response,
+		handler(map[string][]*credential{"opencode.ai": prepared(t, candidates...)}, nil).ServeHTTP(response,
 			httptest.NewRequest(http.MethodGet, "https://opencode.ai/zen/go/v1/models", nil))
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("got status %d, want 403", response.Code)
@@ -136,7 +136,7 @@ func TestCredentialHeaderFormatting(t *testing.T) {
 				t.Fatal(err)
 			}
 			proxy := handler(map[string][]*credential{"api.test": prepared(t,
-				&credential{Name: "key", Upstream: upstream.URL, Header: test.header, Bearer: test.bearer})})
+				&credential{Name: "key", Upstream: upstream.URL, Header: test.header, Bearer: test.bearer})}, nil)
 			response := httptest.NewRecorder()
 			proxy.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://api.test/v1/models", nil))
 			if response.Code != http.StatusOK || response.Body.String() != test.want {
@@ -166,7 +166,7 @@ func TestAPathHeaderCarriesTheKeyAlone(t *testing.T) {
 		proxy := handler(map[string][]*credential{"opencode.ai": prepared(t, &credential{
 			Name: "opencode", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Placeholder: "fencr-placeholder",
 			PathHeaders: []pathHeader{{Path: "/zen/v1/messages", Header: "x-api-key"}, {Path: "/zen/go/v1/messages", Header: "x-api-key"}},
-		})})
+		})}, nil)
 		for _, test := range []struct{ path, authorization, key string }{
 			{"/zen/go/v1/messages", "", "api-key"},
 			{"/zen/v1/messages?beta=true", "", "api-key"},
@@ -214,7 +214,7 @@ func TestTheAccessLogCarriesThePlaceholder(t *testing.T) {
 	log.SetOutput(&logged)
 	defer log.SetOutput(previous)
 	proxy := handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder", Substitute: true})})
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder", Substitute: true})}, nil)
 	proxy.ServeHTTP(httptest.NewRecorder(),
 		httptest.NewRequest(http.MethodGet, "https://api.test/v1/models/fencr-placeholder?key=fencr-placeholder", nil))
 	if strings.Contains(logged.String(), "api-secret") {
@@ -238,11 +238,13 @@ func TestDotSegmentsNeverReachTheUpstream(t *testing.T) {
 	}))
 	defer upstream.Close()
 	proxy := handler(map[string][]*credential{"opencode.ai": prepared(t,
-		&credential{Name: "go", Upstream: upstream.URL, Header: "Authorization", Allow: []rule{{Path: "/zen/go/v1/*"}}})})
+		&credential{Name: "go", Upstream: upstream.URL, Header: "Authorization", Allow: []rule{{Path: "/zen/go/v1/*"}}})}, nil)
 	for _, path := range []string{
 		"/zen/go/v1/../../v1/chat",
 		"/zen/go/v1/%2e%2e/%2e%2e/v1/chat",
 		"/zen/go/v1/./models",
+		"/zen/go/v1/..;/admin",
+		"/zen/go/v1/a\\..\\admin",
 	} {
 		response := httptest.NewRecorder()
 		proxy.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "https://opencode.ai"+path, nil))
@@ -270,7 +272,7 @@ func TestTheScrubSeesAnEchoInTheClear(t *testing.T) {
 	}))
 	defer upstream.Close()
 	proxy := handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder"})})
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder"})}, nil)
 	request := httptest.NewRequest(http.MethodGet, "https://api.test/v1/models", nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 	response := httptest.NewRecorder()
@@ -295,7 +297,7 @@ func TestTheScrubFindsTheKeyOfAStoredBearerValue(t *testing.T) {
 	}))
 	defer upstream.Close()
 	proxy := handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Placeholder: "fencr-placeholder"})})
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Bearer: true, Placeholder: "fencr-placeholder"})}, nil)
 	response := httptest.NewRecorder()
 	proxy.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://api.test/v1/models", nil))
 	if body := response.Body.String(); body != "key fencr-placeholder, header fencr-placeholder" {
@@ -311,7 +313,7 @@ func TestRequestsBeyondTheInFlightCapAreRefused(t *testing.T) {
 		t.Error("request past the cap reached upstream")
 	}))
 	defer upstream.Close()
-	proxy := handler(map[string][]*credential{"api.test": {{Name: "api", Upstream: upstream.URL}}})
+	proxy := handler(map[string][]*credential{"api.test": {{Name: "api", Upstream: upstream.URL}}}, nil)
 	for range maxInFlight {
 		inFlight <- struct{}{}
 	}
@@ -342,7 +344,7 @@ func TestAnInterimResponseIsScrubbed(t *testing.T) {
 	}))
 	defer upstream.Close()
 	proxy := httptest.NewServer(handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder"})}))
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization", Placeholder: "fencr-placeholder"})}, nil))
 	defer proxy.Close()
 	var interim []string
 	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
@@ -388,7 +390,7 @@ func TestAnAbortedRequestIsRecorded(t *testing.T) {
 	}))
 	defer log.SetOutput(previous)
 	proxy := httptest.NewServer(handler(map[string][]*credential{"api.test": prepared(t,
-		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization"})}))
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization"})}, nil))
 	defer proxy.Close()
 	conn, err := net.Dial("tcp", proxy.Listener.Addr().String())
 	if err != nil {
@@ -422,7 +424,7 @@ func TestTheAccessLogBoundsWhatTheGuestSent(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	defer log.SetOutput(previous)
-	proxy := handler(map[string][]*credential{})
+	proxy := handler(map[string][]*credential{}, nil)
 	request := httptest.NewRequest(http.MethodGet, "https://api.test/"+strings.Repeat("a", 1<<20), nil)
 	proxy.ServeHTTP(httptest.NewRecorder(), request)
 	if logged.Len() > 4096 || !strings.Contains(logged.String(), "(1048577 bytes)") {
@@ -486,5 +488,63 @@ func TestTheAuthoritySignsOnlyCredentialDomains(t *testing.T) {
 		if !want || issued.Leaf.DNSNames[0] != "api.test" {
 			t.Errorf("%q: a certificate for %v", name, issued.Leaf.DNSNames)
 		}
+	}
+}
+
+func TestStreamedChunkedAndQueryEncodedEchoesAreScrubbed(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", directory)
+	// secret contains characters that url.QueryEscape encodes (+ and /)
+	secretValue := "sk+secret/value=1"
+	if err := os.WriteFile(filepath.Join(directory, "key"), []byte(secretValue), 0600); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		// chunked streaming response with no Content-Length, splitting the
+		// secret across flush boundaries and echoing the query-escaped value
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, "part1: sk+sec")
+		flusher.Flush()
+		io.WriteString(w, "ret/value=1 uri=")
+		flusher.Flush()
+		io.WriteString(w, r.URL.RawQuery)
+		flusher.Flush()
+	}))
+	defer upstream.Close()
+	proxy := handler(map[string][]*credential{"api.test": prepared(t,
+		&credential{
+			Name: "key", Upstream: upstream.URL, Header: "Authorization",
+			Placeholder: "fencr-placeholder", Substitute: true,
+		})}, nil)
+	response := httptest.NewRecorder()
+	proxy.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://api.test/?k=fencr-placeholder", nil))
+	body := response.Body.String()
+	if strings.Contains(body, secretValue) || strings.Contains(body, "sk%2Bsecret") {
+		t.Fatalf("secret leaked in streamed response: %q", body)
+	}
+	if body != "part1: fencr-placeholder uri=k=fencr-placeholder" {
+		t.Fatalf("unexpected scrubbed body: %q", body)
+	}
+}
+
+func TestHostMustMatchTLSServerName(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", directory)
+	if err := os.WriteFile(filepath.Join(directory, "key"), []byte("api-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("mismatched SNI/Host reached upstream")
+	}))
+	defer upstream.Close()
+	proxy := handler(map[string][]*credential{"api.test": prepared(t,
+		&credential{Name: "key", Upstream: upstream.URL, Header: "Authorization"})}, nil)
+	request := httptest.NewRequest(http.MethodGet, "https://api.test/", nil)
+	request.TLS = &tls.ConnectionState{ServerName: "other.test"}
+	response := httptest.NewRecorder()
+	proxy.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("got %d, want 403", response.Code)
 	}
 }

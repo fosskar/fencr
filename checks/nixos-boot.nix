@@ -419,7 +419,7 @@ import (pkgs.path + "/nixos/tests/make-test-python.nix")
       try:
           status = host.succeed("timeout 10 fencr status sbx", timeout=15)
           assert "sbx  RUNNING" in status, status
-          assert "VMM: unavailable:" in status and "(28)" in status, status
+          assert "VMM: unavailable:" in status and ("deadline exceeded" in status or "timeout" in status), status
       finally:
           host.succeed("systemctl kill --kill-whom=main --signal=CONT fencr-sbx.service")
       host.succeed("fencr status sbx | grep -Fx 'VMM: Running'")

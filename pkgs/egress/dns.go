@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -120,16 +122,36 @@ func forwardDNS(conn net.PacketConn, resolver string, rules *screen, limit *buck
 	}
 }
 
-func relayQuery(conn net.PacketConn, peer net.Addr, query []byte, resolver string, rules *screen) {
+// standard single-question query whose first name walks cleanly without
+// compression pointers; malformed, response, compressed, or multi-question
+// packets are never relayed to systemd-resolved
+func validQuery(query []byte) bool {
+	if len(query) < 12 || query[2]&0x80 != 0 || binary.BigEndian.Uint16(query[4:]) != 1 {
+		return false
+	}
+	end := questionEnd(query)
+	return end > 12 && end+4 <= len(query)
+}
+
+// localAnswer decides whether a query is handled locally (empty, refused, or
+// dropped as malformed) before reaching the host's stub resolver
+func localAnswer(query []byte, rules *screen) (reply []byte, handled bool) {
+	if !validQuery(query) {
+		return refusal(query), true
+	}
 	if answeredEmpty(query) {
-		if empty := noAddress(query); empty != nil {
-			_, _ = conn.WriteTo(empty, peer)
-		}
-		return
+		return noAddress(query), true
 	}
 	if reversesPrivate(query, rules) {
-		if refused := refusal(query); refused != nil {
-			_, _ = conn.WriteTo(refused, peer)
+		return refusal(query), true
+	}
+	return nil, false
+}
+
+func relayQuery(conn net.PacketConn, peer net.Addr, query []byte, resolver string, rules *screen) {
+	if reply, handled := localAnswer(query, rules); handled {
+		if reply != nil {
+			_, _ = conn.WriteTo(reply, peer)
 		}
 		return
 	}
@@ -219,16 +241,8 @@ func relayStream(guest io.ReadWriter, resolver string, rules *screen, limit *buc
 			}
 			continue
 		}
-		if answeredEmpty(query) {
-			empty := noAddress(query)
-			if empty == nil || writeMessage(guest, empty) != nil {
-				return
-			}
-			continue
-		}
-		if reversesPrivate(query, rules) {
-			refused := refusal(query)
-			if refused == nil || writeMessage(guest, refused) != nil {
+		if reply, handled := localAnswer(query, rules); handled {
+			if reply == nil || writeMessage(guest, reply) != nil {
 				return
 			}
 			continue
@@ -335,29 +349,47 @@ func bare(query []byte, rcode byte) []byte {
 // the sandbox is granted anyway. a host:<port> grant reaches the host on any
 // of its addresses, so a name for the host must still resolve
 type screen struct {
-	private   []netip.Prefix
-	reachable []netip.Prefix
-	host      bool
+	private      []netip.Prefix
+	reachable    []netip.Prefix
+	host         bool
+	nonlocalBind bool
 }
 
 func (rules *screen) allows(address netip.Addr) bool {
+	unmapped := address.Unmap()
 	switch {
 	case !withinPrefixes(rules.private, address), withinPrefixes(rules.reachable, address):
 		return true
-	case rules.host && !address.Unmap().IsLoopback():
-		return hostOwns(address)
+	case rules.host && !rules.nonlocalBind && !unmapped.IsLoopback() && !unmapped.IsUnspecified():
+		return hostOwns(address, false)
 	}
 	return false
 }
 
 // the unit has no netlink, and a bind succeeds only on an address the host
-// holds
-func hostOwns(address netip.Addr) bool {
+// holds (unless ip_nonlocal_bind is enabled). only EADDRNOTAVAIL proves the
+// host does not hold the address; any other error (such as EMFILE) fails
+// closed in the direction the caller asks for
+func hostOwns(address netip.Addr, failClosed bool) bool {
 	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(address.Unmap(), 0)))
-	if err != nil {
+	if err == nil {
+		conn.Close()
+		return true
+	}
+	if errors.Is(err, syscall.EADDRNOTAVAIL) {
 		return false
 	}
-	conn.Close()
+	return failClosed
+}
+
+// RFC 5737 documentation addresses should never all be bound on one host; if
+// binding all three succeeds, net.ipv4.ip_nonlocal_bind is active
+func nonlocalBindEnabled() bool {
+	for _, sample := range []string{"192.0.2.1", "198.51.100.1", "203.0.113.1"} {
+		if !hostOwns(netip.MustParseAddr(sample), false) {
+			return false
+		}
+	}
 	return true
 }
 

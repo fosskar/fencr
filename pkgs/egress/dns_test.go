@@ -95,6 +95,30 @@ func TestHostAddressesPassOnlyWithAHostGrant(t *testing.T) {
 	if (&screen{private: private, host: true}).allows(netip.MustParseAddr("192.168.254.254")) {
 		t.Error("an address the host does not hold passed")
 	}
+	for _, unspec := range []string{"0.0.0.0", "::"} {
+		if (&screen{private: append(private, netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128")), host: true}).allows(netip.MustParseAddr(unspec)) {
+			t.Errorf("unspecified address %s passed host-owned check", unspec)
+		}
+	}
+	if (&screen{private: private, host: true, nonlocalBind: true}).allows(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("nonlocalBind did not fail closed")
+	}
+}
+
+func TestMalformedQueriesAreNeverRelayed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query []byte
+	}{
+		{"too short", []byte{1, 2, 3}},
+		{"response packet", []byte{0x12, 0x34, 0x81, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1}},
+		{"two questions", []byte{0x12, 0x34, 0x01, 0x00, 0, 2, 0, 0, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1, 1, 'b', 0, 0, 1, 0, 1}},
+		{"compressed question", []byte{0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c, 0, 1, 0, 1}},
+	} {
+		if _, handled := localAnswer(tc.query, rules); !handled {
+			t.Errorf("%s: would be relayed to host stub", tc.name)
+		}
+	}
 }
 
 func TestReverseLookupsOfPrivateAddressesAreRefused(t *testing.T) {

@@ -4,9 +4,14 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // where a grant's use shows: a counter in the sandbox's ruleset, or a verb in the
@@ -247,25 +253,6 @@ func egressLog(sandbox *Sandbox) *result {
 	return &result{text, err}
 }
 
-// enough for the proxy's flat access log; no parser worth the dependency
-func jsonField(record, key string) (string, bool) {
-	at := strings.Index(record, "\""+key+"\":")
-	if at < 0 {
-		return "", false
-	}
-	rest := record[at+len(key)+3:]
-	if value, quoted := strings.CutPrefix(rest, "\""); quoted {
-		if end := strings.Index(value, "\""); end >= 0 {
-			return value[:end], true
-		}
-		return value, true
-	}
-	if end := strings.IndexAny(rest, ",}"); end >= 0 {
-		return rest[:end], true
-	}
-	return rest, true
-}
-
 type counted struct {
 	text  string
 	count uint64
@@ -288,17 +275,21 @@ func ranked(hits map[string]uint64) []counted {
 func requests(log string) []counted {
 	hits := map[string]uint64{}
 	for _, record := range strings.Split(log, "\n") {
-		if !strings.Contains(record, "\"msg\":\"handled request\"") {
+		if !strings.HasPrefix(record, "{") {
 			continue
 		}
-		method, gotMethod := jsonField(record, "method")
-		host, gotHost := jsonField(record, "host")
-		uri, gotURI := jsonField(record, "uri")
-		status, gotStatus := jsonField(record, "status")
-		if !gotMethod || !gotHost || !gotURI || !gotStatus {
+		var entry struct {
+			Msg    string `json:"msg"`
+			Method string `json:"method"`
+			Host   string `json:"host"`
+			URI    string `json:"uri"`
+			Status int    `json:"status"`
+		}
+		if json.Unmarshal([]byte(record), &entry) != nil || entry.Msg != "handled request" ||
+			entry.Method == "" || entry.Host == "" || entry.URI == "" || entry.Status == 0 {
 			continue
 		}
-		hits[fmt.Sprintf("%s %s%s → %s", visible(method), visible(host), visible(uri), visible(status))]++
+		hits[fmt.Sprintf("%s %s%s → %d", visible(entry.Method), visible(entry.Host), visible(entry.URI), entry.Status)]++
 	}
 	return ranked(hits)
 }
@@ -506,16 +497,38 @@ func unitHealth(values map[string]string, err error, s Style) string {
 }
 
 func vmmState(sandbox *Sandbox) (string, error) {
-	response, err := output(curlBin,
-		"--disable", "--silent", "--show-error", "--fail", "--noproxy", "*",
-		"--max-time", "2", "--max-filesize", "4096",
-		"--unix-socket", sandbox.APISocket, "http://localhost/")
+	return vmmStateAt(sandbox.APISocket)
+}
+
+func vmmStateAt(socket string) (string, error) {
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socket)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
+	resp, err := client.Get("http://localhost/")
 	if err != nil {
 		return "", err
 	}
-	switch state, _ := jsonField(response, "state"); state {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return "", errors.New("invalid VMM state response")
+	}
+	switch info.State {
 	case "Not started", "Running", "Paused":
-		return state, nil
+		return info.State, nil
 	}
 	return "", errors.New("invalid VMM state response")
 }
@@ -528,10 +541,11 @@ func serviceLines(sandbox *Sandbox, s Style, out *[]string) {
 	*out = append(*out, "Services: egress "+unitHealth(values, err, s))
 }
 
-func kernelLog(started string) (string, error) {
+func kernelLog(name, started string) (string, error) {
 	// bounded either way: under --watch this is re-read every two seconds,
-	// and a sandbox that has been up for weeks has a whole boot's worth of lines
-	args := []string{"-k", "-q", "--no-pager", "-g", "fencr:", "-o", "cat", "-n", "400"}
+	// and scoped to this sandbox so one noisy guest cannot push another's
+	// denials out of the 400-line window
+	args := []string{"-k", "-q", "--no-pager", "-g", "fencr:" + name + ":", "-o", "cat", "-n", "400"}
 	if started != "" {
 		args = append(args, "--since", started)
 	}
@@ -547,7 +561,7 @@ func kernelLog(started string) (string, error) {
 func renderVM(sandbox *Sandbox, ruleset result, s Style, out *[]string) {
 	values, err := props(sandbox.Unit, "LoadState,ActiveState,MemoryCurrent,ActiveEnterTimestamp")
 	state := unitHealth(values, err, s)
-	kernel, kernelErr := kernelLog(values["ActiveEnterTimestamp"])
+	kernel, kernelErr := kernelLog(sandbox.Name, values["ActiveEnterTimestamp"])
 	memory := ""
 	if bytes, parseErr := strconv.ParseUint(values["MemoryCurrent"], 10, 64); parseErr == nil {
 		memory = "  memory " + human(bytes)
@@ -745,85 +759,178 @@ func printCheckpoints(sandbox *Sandbox) {
 	}
 }
 
-// btrfs clones only between files whose nodatacow attribute matches, and the
-// runner sets it on the image. the filesystem comes from the directory, which always exists, so a sandbox that has
-// never started is a quiet "nothing to carry" rather than an error
-func nodatacow(dir, image string) (bool, error) {
-	filesystem, err := output(statBin, "-f", "-c", "%T", dir)
-	if err != nil {
+// Linux filesystem ioctl constants (64-bit x86_64 and aarch64)
+const (
+	btrfsSuperMagic = 0x9123683e
+	ficlone         = 0x40049409
+	fsIocGetFlags   = 0x80086601
+	fsIocSetFlags   = 0x40086602
+	fsNocowFl       = 0x00800000
+)
+
+func hasNocow(file *os.File) (bool, error) {
+	var statfs syscall.Statfs_t
+	if err := syscall.Fstatfs(int(file.Fd()), &statfs); err != nil {
 		return false, err
 	}
-	if strings.TrimSpace(filesystem) != "btrfs" {
+	if statfs.Type != btrfsSuperMagic {
 		return false, nil
 	}
-	flags, err := output(lsattrBin, "-d", image)
-	if err != nil {
-		if _, statErr := os.Stat(image); errors.Is(statErr, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("lsattr %s: %w", image, err)
+	var flags int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), fsIocGetFlags, uintptr(unsafe.Pointer(&flags)))
+	if errno != 0 {
+		return false, errno
 	}
-	values := strings.Fields(flags)
-	return len(values) > 0 && strings.Contains(values[0], "C"), nil
+	return flags&fsNocowFl != 0, nil
 }
 
-// the copy lands beside the image and replaces it by rename, so a restore
-// that runs out of space leaves the sandbox the disk it had. the half-written copy
-// goes with it: the run that fails for space is the one that must not leave a
-// second image behind
-func replace(source *os.File, dir, image string) error {
-	tmp := image + ".tmp"
-	if err := stage(source, dir, image, tmp, "auto"); err != nil {
-		if removed := os.Remove(tmp); removed != nil && !errors.Is(removed, os.ErrNotExist) {
+func setNocow(file *os.File) error {
+	var flags int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), fsIocGetFlags, uintptr(unsafe.Pointer(&flags)))
+	if errno != 0 {
+		return errno
+	}
+	flags |= fsNocowFl
+	_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), fsIocSetFlags, uintptr(unsafe.Pointer(&flags)))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func copySparse(dst, src *os.File, size int64) error {
+	if size == 0 {
+		return nil
+	}
+	if err := dst.Truncate(size); err != nil {
+		return err
+	}
+	const (
+		seekData = 3
+		seekHole = 4
+	)
+	buf := make([]byte, 1<<20)
+	for offset := int64(0); offset < size; {
+		dataStart, err := syscall.Seek(int(src.Fd()), offset, seekData)
+		if err != nil {
+			if errors.Is(err, syscall.ENXIO) {
+				return nil
+			}
+			if _, seekErr := src.Seek(offset, io.SeekStart); seekErr != nil {
+				return seekErr
+			}
+			if _, seekErr := dst.Seek(offset, io.SeekStart); seekErr != nil {
+				return seekErr
+			}
+			_, copyErr := io.CopyBuffer(dst, src, buf)
+			return copyErr
+		}
+		holeStart, err := syscall.Seek(int(src.Fd()), dataStart, seekHole)
+		if err != nil || holeStart > size {
+			holeStart = size
+		}
+		if _, err := src.Seek(dataStart, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := dst.Seek(dataStart, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.CopyBuffer(dst, io.LimitReader(src, holeStart-dataStart), buf); err != nil {
+			return err
+		}
+		offset = holeStart
+	}
+	return nil
+}
+
+// the copy lands beside the target inside dirRoot and replaces it by renameat,
+// operating solely on open file descriptors and O_CREAT|O_EXCL|O_NOFOLLOW so
+// root can never be tricked into following a symlink planted in the
+// sandbox-owned directory
+func replaceInRoot(dirRoot *os.Root, source *os.File, finalName string, reflinkAlways bool) error {
+	tmpName := finalName + ".tmp"
+	if err := stageInRoot(dirRoot, source, finalName, tmpName, reflinkAlways); err != nil {
+		if removed := dirRoot.Remove(tmpName); removed != nil && !errors.Is(removed, os.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "fencr: %v\n", removed)
 		}
 		return err
 	}
-	return os.Rename(tmp, image)
+	return dirRoot.Rename(tmpName, finalName)
 }
 
-// cp reads the source through the descriptor it inherits, not a path the
-// sandbox's user could repoint between the check and the copy
-func stage(source *os.File, dir, image, tmp, reflink string) error {
-	// a copy that died before the rename left this behind
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+func stageInRoot(dirRoot *os.Root, source *os.File, refName, tmpName string, reflinkAlways bool) error {
+	// a copy that died before the rename left this behind; unlinkat never
+	// follows symlinks
+	if err := dirRoot.Remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// nodatacow only takes on an empty file, so it is set before the copy
-	created, err := os.Create(tmp)
+	info, err := source.Stat()
 	if err != nil {
 		return err
 	}
-	created.Close()
-	carry, err := nodatacow(dir, image)
+	// O_EXCL|O_NOFOLLOW refuses any symlink or file raced into place
+	dst, err := dirRoot.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	if carry {
-		if _, err := output(chattrBin, "+C", tmp); err != nil {
+	defer dst.Close()
+
+	// btrfs clones only between files whose nodatacow attribute matches, and
+	// nodatacow only takes on an empty file. inspect the reference image (or
+	// source) safely without following symlinks or blocking on a FIFO
+	carry := false
+	if ref, openErr := dirRoot.OpenFile(refName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); openErr == nil {
+		if refInfo, statErr := ref.Stat(); statErr == nil && refInfo.Mode().IsRegular() {
+			carry, err = hasNocow(ref)
+		}
+		ref.Close()
+		if err != nil {
+			return err
+		}
+	} else {
+		carry, err = hasNocow(source)
+		if err != nil {
 			return err
 		}
 	}
-	// cp refuses --sparse=always beside --reflink=always: a clone shares the
-	// source's extents, holes included, so there is nothing left to decide
-	sparse := "always"
-	if reflink == "always" {
-		sparse = "auto"
+	if carry {
+		if err := setNocow(dst); err != nil {
+			return fmt.Errorf("set nodatacow: %w", err)
+		}
 	}
-	copying := exec.Command(cpBin,
-		"--reflink="+reflink, "--sparse="+sparse, "--preserve=mode,ownership", "/dev/fd/3", tmp)
-	copying.ExtraFiles = []*os.File{source}
-	if out, err := copying.CombinedOutput(); err != nil {
-		return fmt.Errorf("cp: %v: %s", err, strings.TrimSpace(string(out)))
+
+	if err := dst.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if err := dst.Chown(int(st.Uid), int(st.Gid)); err != nil {
+				return err
+			}
+		}
+	}
+
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, dst.Fd(), ficlone, source.Fd())
+	if errno != 0 {
+		if reflinkAlways {
+			return fmt.Errorf("reflink clone: %w", errno)
+		}
+		if err := copySparse(dst, source, info.Size()); err != nil {
+			return err
+		}
 	}
 	// a rename reaching the directory before the data would leave the sandbox an
 	// image with the new name and the old contents
-	written, err := os.Open(tmp)
+	return dst.Sync()
+}
+
+func replace(source *os.File, dir, image string) error {
+	stateRoot, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	defer written.Close()
-	return written.Sync()
+	defer stateRoot.Close()
+	return replaceInRoot(stateRoot, source, filepath.Base(image), false)
 }
 
 // the automatic kinds own their prefixes, so a name an operator chose can
@@ -928,33 +1035,32 @@ func writeCheckpoint(sandbox *Sandbox, label string) {
 			fmt.Fprintf(os.Stderr, "fencr: %v\n", err)
 		}
 	}
-	file := filepath.Join(sandbox.CheckpointDir, name+".img")
-	if _, err := os.Stat(file); err == nil {
+	cpRoot, err := checkpointRoot(sandbox)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fencr: %v\n", err)
+		os.Exit(1)
+	}
+	defer cpRoot.Close()
+	fileName := name + ".img"
+	if _, err := cpRoot.Lstat(fileName); err == nil {
 		fmt.Fprintf(os.Stderr, "fencr: checkpoint %q exists\n", name)
 		os.Exit(1)
 	}
 	// a running sandbox is crash-consistent only through a clone, which is
 	// atomic on the file; a stop has already flushed, so it may fall back
-	reflink := "always"
-	if label == "stop" {
-		reflink = "auto"
-	}
-	tmp := file + ".tmp"
+	reflinkAlways := label != "stop"
 	image, err := os.Open(sandbox.Image)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fencr: %v\n", err)
 		os.Exit(1)
 	}
 	defer image.Close()
-	if err := stage(image, sandbox.CheckpointDir, sandbox.Image, tmp, reflink); err != nil {
-		if removed := os.Remove(tmp); removed != nil && !errors.Is(removed, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "fencr: %v\n", removed)
+	if err := replaceInRoot(cpRoot, image, fileName, reflinkAlways); err != nil {
+		if reflinkAlways {
+			fmt.Fprintf(os.Stderr, "fencr: no checkpoint of a running sandbox without reflinks: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "fencr: stop checkpoint failed: %v\n", err)
 		}
-		fmt.Fprintf(os.Stderr, "fencr: no checkpoint of a running sandbox without reflinks: %v\n", err)
-		os.Exit(1)
-	}
-	if err := os.Rename(tmp, file); err != nil {
-		fmt.Fprintf(os.Stderr, "fencr: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("fencr: checkpoint %s\n", name)

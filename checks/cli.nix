@@ -114,17 +114,6 @@ let
         ;;
     esac
   '';
-  curl = pkgs.writeShellScriptBin "curl" ''
-    set -eu
-    printf '%s\n' "$*" >> "$TEST_LOG"
-    case "''${TEST_API-Running}" in
-      timeout) echo 'curl: (28) Operation timed out' >&2; exit 28 ;;
-      denied) echo 'curl: permission denied' >&2; exit 7 ;;
-      missing) echo 'curl: socket unavailable' >&2; exit 7 ;;
-      invalid) echo '{}'; exit 0 ;;
-    esac
-    printf '{"state":"%s"}\n' "''${TEST_API-Running}"
-  '';
   # the refusal is worthless if it prints and execs anyway, so the mock
   # records the call the command must not make
   ssh = pkgs.writeShellScriptBin "ssh" ''
@@ -142,7 +131,6 @@ let
       };
       nftables = nft;
       openssh = ssh;
-      inherit curl;
     };
     inherit instances;
   };
@@ -153,7 +141,7 @@ pkgs.runCommand "fencr-cli-check" { } ''
   ${cli}/bin/fencr status sbx > actual
   cat > expected <<'EOF'
   sbx  RUNNING  10.11.0.2  memory 1M
-  VMM: Running
+  VMM: unavailable: Get "http://localhost/": dial unix /run/fencr-sbx/api.sock: connect: no such file or directory
   Inbound (from host):
     ✓ TCP 22, 33627 (22: ssh)                   3 packets
   Outbound (otherwise denied):
@@ -180,14 +168,8 @@ pkgs.runCommand "fencr-cli-check" { } ''
 
   EOF
   diff -u expected actual
-  # only this run's denials, and bounded reads of what the sandbox wrote
-  grep -Fx -- '-k -q --no-pager -g fencr: -o cat -n 400 --since Tue 2026-09-08 05:11:18 UTC' "$TEST_LOG"
-  grep -Fx -- '--disable --silent --show-error --fail --noproxy * --max-time 2 --max-filesize 4096 --unix-socket /run/fencr-sbx/api.sock http://localhost/' "$TEST_LOG"
-  for state in timeout denied missing invalid; do
-    TEST_API="$state" ${cli}/bin/fencr status sbx > actual
-    grep -F 'sbx  RUNNING' actual
-    grep -F 'VMM: unavailable:' actual
-  done
+  # only this run's denials, scoped to this sandbox, and bounded reads
+  grep -Fx -- '-k -q --no-pager -g fencr:sbx: -o cat -n 400 --since Tue 2026-09-08 05:11:18 UTC' "$TEST_LOG"
   TEST_QUIET=1 ${cli}/bin/fencr status sbx > actual
   grep -Fx '  ✗ guest → evil.test:443/tls         x1     outbound "evil.test"' actual
   if grep -F '1.2.3.4' actual; then exit 1; fi
@@ -238,8 +220,8 @@ pkgs.runCommand "fencr-cli-check" { } ''
   # and ExecStopPost must not fail the unit over it
   SERVICE_RESULT=timeout ${cli}/bin/fencr write-checkpoint sbx stop 2> actual
   grep -Fx 'fencr: no stop checkpoint: the sandbox ended with timeout' actual
-  # a timer that fires at a stopped sandbox has nothing to copy
-  TEST_API=timeout ${cli}/bin/fencr write-checkpoint sbx timer 2> actual
+  # a timer that fires at a stopped sandbox has nothing to copy (no api.sock)
+  ${cli}/bin/fencr write-checkpoint sbx timer 2> actual
   grep -Fx 'fencr: no timer checkpoint: the sandbox is not running' actual
   for state in failed inactive missing unavailable; do
     export TEST_STATE="$state"

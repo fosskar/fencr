@@ -224,8 +224,8 @@ so fencr runs the static musl build.
 > Keeping a key on the host does not limit what the allowed API can do with it.
 > `allow` narrows a credential to methods and paths, but any request that
 > matches is made with the real key. If the upstream echoes a request back, the
-> host replaces the key with the placeholder in response headers and in bodies
-> up to 1 MiB; a streamed or unmeasured body is passed through untouched.
+> host replaces the key with the placeholder in response headers, trailers and
+> streamed response bodies.
 
 fencr is early. The interfaces here work and are covered by the checks in
 `checks/`, up to a guest booting under nested KVM, but options may still

@@ -40,7 +40,7 @@ in
         }:
         {
           inherit description;
-          wantedBy = [ "sysinit.target" ];
+          requiredBy = [ "sysinit.target" ];
           before = [ "sysinit.target" ];
           after = [ "local-fs.target" ];
           requires = [ "local-fs.target" ];

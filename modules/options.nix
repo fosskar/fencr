@@ -78,7 +78,7 @@ in
               '';
             };
             secretCommand = lib.mkOption {
-              type = lib.types.nullOr (lib.types.listOf lib.types.str);
+              type = lib.types.nullOr (lib.types.nonEmptyListOf lib.types.str);
               default = null;
               example = [
                 "/run/current-system/sw/bin/rbw"
@@ -103,11 +103,11 @@ in
               description = ''
                 environment variable set in every sandbox granted this credential,
                 carrying a placeholder instead of the value. a client that
-                refuses to start without a key is satisfied by it, and the
-                proxy puts the real value wherever the placeholder appears
-                in the request's headers or uri. the placeholder is no
-                secret and is also in
-                `specialArgs.agentSandbox.credentialPlaceholders`.
+                refuses to start without a key is satisfied by it; the proxy
+                injects the real value in the configured header (and, when
+                `substitutePlaceholder` is enabled, replaces the placeholder in
+                the request uri or a small body). the placeholder is no secret
+                and is also in `specialArgs.agentSandbox.credentialPlaceholders`.
               '';
             };
             substitutePlaceholder = lib.mkOption {

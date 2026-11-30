@@ -626,6 +626,100 @@ func TestAPrincipalOpensItsOwnBackendSocket(t *testing.T) {
 	}
 }
 
+func TestGlobMatchesSlashesAndRejectsBackslashBypass(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*", "admin/delete", true},
+		{"fs*", "fs/delete", true},
+		{"srv.*", "srv.fs/read", true},
+		{"mail\\.read", "mail.read", false},
+		{"mail\\.read", "mail\\.read", true},
+		{"cal?.read", "cal1.read", true},
+		{"cal[0-9].read", "cal5.read", true},
+		{"cal[!0-9].read", "cal5.read", false},
+	} {
+		got, err := matchGlob(tc.pattern, tc.name)
+		if err != nil || got != tc.want {
+			t.Errorf("matchGlob(%q, %q) = %v, %v; want %v", tc.pattern, tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := matchGlob("[unclosed", "a"); err == nil {
+		t.Error("unclosed character class accepted")
+	}
+}
+
+func TestOversizedBodyIsRejected(t *testing.T) {
+	h := setup(t)
+	clients := h.start()
+	agent := clients["agent"]
+	session := agent.initialize()
+	big := strings.Repeat("a", maxRequestBody+1024)
+	status, _ := agent.send(http.MethodPost, session, map[string]any{
+		"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+		"params": map[string]any{"name": "calendar__read", "arguments": map[string]any{"pad": big}},
+	})
+	if status == http.StatusOK {
+		t.Fatalf("oversized body succeeded with %d", status)
+	}
+}
+
+func TestBackendErrorsAreRedactedFromGuest(t *testing.T) {
+	h := setup(t)
+	clients := h.start()
+	agent := clients["agent"].initialize()
+	h.backend.mu.Lock()
+	h.backend.dropCall = true
+	h.backend.mu.Unlock()
+	res := clients["agent"].call(agent, "calendar__write")
+	if !res.IsError || len(res.Content) == 0 || strings.Contains(res.Content[0].Text, "127.0.0.1") {
+		t.Fatalf("expected redacted backend error, got %+v", res)
+	}
+}
+
+func TestSessionsReaperAndActivePinning(t *testing.T) {
+	h := setup(t)
+	s := &sessions{slots: map[key]*slot{}}
+	k := key{"agent", "calendar"}
+	backend := h.config.Servers["calendar"]
+	t.Setenv("CREDENTIALS_DIRECTORY", h.dir)
+
+	sess, err := s.acquire(context.Background(), k, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// simulate idleWindow elapsed while first call is still active
+	sl := s.slot(k)
+	sl.Lock()
+	sl.used = time.Now().Add(-2 * idleWindow)
+	sl.Unlock()
+
+	// reaper must NOT close an active session
+	s.reapOnce()
+	// a second concurrent acquire must reuse the pinned session, not close it
+	sess2, err := s.acquire(context.Background(), k, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess2 != sess {
+		t.Fatal("concurrent acquire evicted an active session")
+	}
+	s.release(k, sess)
+	s.release(k, sess2)
+
+	// once idle past idleWindow, reaper closes and clears the slot
+	sl.Lock()
+	sl.used = time.Now().Add(-2 * idleWindow)
+	sl.Unlock()
+	s.reapOnce()
+	sl.Lock()
+	defer sl.Unlock()
+	if sl.session != nil {
+		t.Fatal("reaper did not close idle session")
+	}
+}
+
 func stdioBackend(conn net.Conn, index int) {
 	defer conn.Close()
 	lines := bufio.NewScanner(conn)

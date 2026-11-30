@@ -243,7 +243,7 @@ assert lib.assertMsg (
 ) "core check: the unit's cap does not follow the guest's memory";
 assert lib.assertMsg (
   let
-    cap = ''iifname "br-sbx" ct state new ct count over 2048 counter drop comment "fencr:sbx:connections-blocked"'';
+    cap = ''iifname "br-sbx" ct state new ct count over 2048 goto drop-connections-blocked'';
     capped = resolve "sbx" {
       id = 0;
       maxConnections = 16;
@@ -251,6 +251,9 @@ assert lib.assertMsg (
   in
   lib.hasInfix cap (core.forwardRules resolved)
   && lib.hasInfix cap (core.inputRules resolved)
+  && lib.length (lib.splitString "ct count over" (core.forwardRules resolved)) == 2
+  && lib.length (lib.splitString "ct count over" (core.inputRules resolved)) == 2
+  && lib.hasInfix ''counter drop comment "fencr:sbx:connections-blocked"'' filterTable
   && lib.hasInfix "ct count over 16 " (core.forwardRules capped)
 ) "core check: the resource caps are not rendered";
 # where there is a name to judge, the sandbox's own unit answers with the
@@ -287,15 +290,14 @@ assert lib.assertMsg (
   && !lib.hasInfix "dport 53 counter accept" filterTable
 ) "core check: the guest can still reach resolved on the bridge";
 # every later rule keys on the interface, so the guest may only send as itself
-assert lib.assertMsg (lib.all
-  (
-    chain:
-    lib.hasInfix ''iifname "br-sbx" ip saddr != 10.11.0.2 counter drop comment "fencr:sbx:spoof-blocked"'' chain
-  )
-  [
-    (core.forwardRules resolved)
-    (core.inputRules resolved)
-  ]
+assert lib.assertMsg (
+  lib.all
+    (chain: lib.hasInfix ''iifname "br-sbx" ip saddr != 10.11.0.2 goto drop-spoof-blocked'' chain)
+    [
+      (core.forwardRules resolved)
+      (core.inputRules resolved)
+    ]
+  && lib.hasInfix ''counter drop comment "fencr:sbx:spoof-blocked"'' filterTable
 ) "core check: the guest may send as another address";
 # a connection the guest opened is judged by the grants on every packet, so
 # revoking a host port ends it rather than only refusing new ones
@@ -353,7 +355,7 @@ assert lib.assertMsg (
     };
     order = core.forwardRules pinned;
     accepted = ''ip daddr 192.168.10.5 tcp dport 53 counter accept comment "fencr:sbx:pin-192.168.10.5-53"'';
-    dropped = ''meta l4proto { tcp, udp } th dport 53 counter drop comment "fencr:sbx:dns-blocked"'';
+    dropped = "meta l4proto { tcp, udp } th dport 53 goto drop-dns-blocked";
   in
   lib.hasInfix "dns-blocked" (core.forwardRules longName)
   && lib.hasInfix dropped order
@@ -430,12 +432,32 @@ assert lib.assertMsg (lib.all (
   )
 ) core.specialUseNetworks.v4) "core check: open egress does not block every special-use range";
 assert lib.assertMsg (
+  let
+    withLoopback = core.resolveInstance {
+      name = "loc";
+      credentials.local = {
+        upstream = "http://127.0.0.1:8764";
+        domain = "local.fencr";
+        header = "Authorization";
+        secretFile = "/run/secrets/local-token";
+      };
+      options = {
+        id = 4;
+        credentials = [ "local" ];
+      };
+    };
+  in
   !(units.services."fencr-sbx-egress".serviceConfig ? AmbientCapabilities)
   &&
     units.services."fencr-sbx-egress".serviceConfig.IPAddressAllow == [
-      "127.0.0.1/32"
       "127.0.0.53/32"
       "10.11.0.0/26"
+    ]
+  &&
+    (core.hostUnits pkgs cli withLoopback).services."fencr-loc-egress".serviceConfig.IPAddressAllow == [
+      "127.0.0.1/32"
+      "127.0.0.53/32"
+      "10.11.4.0/26"
     ]
 ) "unit check: the egress unit is not the sandbox's road out";
 assert lib.assertMsg (
@@ -534,15 +556,22 @@ assert lib.assertMsg (
   && units.services."fencr-sbx-trust@".requisite == [ "fencr-sbx.service" ]
   && units.services."fencr-sbx-trust@".partOf == [ "fencr-sbx.service" ]
   && units.services."fencr-sbx-trust@".serviceConfig.DynamicUser
-  # a relay serves one feature: the secrets one carries no authority
-  &&
-    (core.hostUnits pkgs cli (
-      resolve "sbx" {
-        id = 0;
-        credentials = [ "api" ];
-        secrets.raw = "/run/secrets/raw";
-      }
-    )).services."fencr-sbx-secrets@".serviceConfig.LoadCredential == [ "raw:/run/secrets/raw" ]
+  # a relay serves one feature: the secrets one carries no authority and does not depend on ca
+  && (
+    let
+      both = core.hostUnits pkgs cli (
+        resolve "sbx" {
+          id = 0;
+          credentials = [ "api" ];
+          secrets.raw = "/run/secrets/raw";
+        }
+      );
+    in
+    both.services."fencr-sbx-secrets@".serviceConfig.LoadCredential == [ "raw:/run/secrets/raw" ]
+    && both.services."fencr-sbx-secrets@".requires == [ ]
+    && both.services."fencr-sbx-secrets@".after == [ "fencr-sbx.service" ]
+    && both.sockets."fencr-sbx-secrets".socketConfig.MaxConnections == 1
+  )
   # armed by the guest's start only, never by a switch
   && !(
     (core.hostUnits pkgs cli (
@@ -910,4 +939,40 @@ assert lib.assertMsg (
     == "credential \"x\" needs fencr.credentials.x.secretFile or .secretCommand"
   && core.credentialSecretError (neither // { secretCommand = [ "/bin/true" ]; }) == null
 ) "unit check: a credential with no source, or two, is accepted";
+# plaintext HTTP is allowed only on host IPv4 loopback, never to public hosts;
+# SSH keys may not carry embedded newlines or leading authorized_keys options
+assert facts "credential upstream and ssh keys" {
+  "plaintext public http upstream refused" =
+    core.credentialUpstreamError {
+      name = "bad";
+      upstream = "http://api.example.com";
+    } != null;
+  "https upstream accepted" =
+    core.credentialUpstreamError {
+      name = "good";
+      upstream = "https://api.example.com";
+    } == null;
+  "loopback http upstream accepted" =
+    core.credentialUpstreamError {
+      name = "local";
+      upstream = "http://127.0.0.1:8765";
+    } == null;
+  "ssh key with embedded newline refused" =
+    core.sshKeyError "ssh-ed25519 AAAA one\nssh-ed25519 BBBB two" != null;
+  "ssh key with leading options refused" =
+    core.sshKeyError ''restrict,command="/bin/true" ssh-ed25519 AAAA one'' != null;
+  "bare ssh key accepted" = core.sshKeyError "ssh-ed25519 AAAA check" == null;
+  "secretCommand-only sandbox is not restarted by reloadUnits" =
+    let
+      rotating = resolve "rot" {
+        id = 3;
+        credentials = [ "rotating" ];
+      };
+      reload = core.reloadUnits pkgs {
+        sbx = resolved;
+        rot = rotating;
+      };
+    in
+    !lib.hasInfix "fencr-rot-egress" reload.services.fencr-credentials-reload.serviceConfig.ExecStart;
+};
 pkgs.writeText "fencr-core-check" (builtins.toJSON (lib.attrNames units.services))

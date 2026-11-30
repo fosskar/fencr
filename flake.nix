@@ -65,8 +65,8 @@
         mcp-module = import ./checks/mcp-module.nix self pkgs;
 
         # buildGoModule runs the packages' own tests
-        mcp-gateway = pkgs.callPackage ./pkgs/mcp-gateway { };
-        egress = pkgs.callPackage ./pkgs/egress { };
+        mcp-gateway = self.packages.${pkgs.stdenv.hostPlatform.system}.mcp-gateway;
+        egress = self.packages.${pkgs.stdenv.hostPlatform.system}.egress;
 
         nixos-boot = import ./checks/nixos-boot.nix self pkgs;
         nixos-scripted = import ./checks/nixos-scripted.nix self pkgs;

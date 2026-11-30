@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,14 +14,15 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -119,7 +121,10 @@ func secret(name string) (string, error) {
 	return strings.TrimRight(string(raw), "\r\n"), nil
 }
 
-func handler(byDomain map[string][]*credential) http.Handler {
+func handler(byDomain map[string][]*credential, upstreamTransport http.RoundTripper) http.Handler {
+	if upstreamTransport == nil {
+		upstreamTransport = newTransport(nil, false)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(r.Host)
 		if i := strings.IndexByte(host, ':'); i >= 0 {
@@ -138,6 +143,10 @@ func handler(byDomain map[string][]*credential) http.Handler {
 			defer func() { <-inFlight }()
 		default:
 			refuse(http.StatusServiceUnavailable, "fencr: too many requests in flight")
+			return
+		}
+		if r.TLS != nil && r.TLS.ServerName != "" && !strings.EqualFold(host, r.TLS.ServerName) {
+			refuse(http.StatusForbidden, "fencr: host does not match TLS server name")
 			return
 		}
 		candidates, ok := byDomain[host]
@@ -172,7 +181,7 @@ func handler(byDomain map[string][]*credential) http.Handler {
 			refuse(http.StatusBadGateway, "fencr: the request body could not be read")
 			return
 		}
-		forward(c, uri, header, headerValue, w, r)
+		forward(c, uri, header, headerValue, upstreamTransport, w, r)
 	})
 }
 
@@ -210,8 +219,12 @@ func (entry rule) covers(r *http.Request) bool {
 }
 
 func hasDotSegment(path string) bool {
+	if strings.ContainsRune(path, '\\') {
+		return true
+	}
 	for _, segment := range strings.Split(path, "/") {
-		if segment == "." || segment == ".." {
+		base, _, _ := strings.Cut(segment, ";")
+		if base == "." || base == ".." {
 			return true
 		}
 	}
@@ -268,33 +281,191 @@ func rewriteBody(body *io.ReadCloser, length *int64, from, to string) error {
 	return nil
 }
 
-// an upstream that echoes a request back would hand the guest the real
-// value, which is the one way a credential leaks through a proxy that never
-// gives it out. the placeholder goes back where it came from. bounded like
-// the request pass: a streamed or unmeasured body is forwarded untouched
-func scrub(resp *http.Response, value, placeholder string) error {
-	if placeholder == "" || value == "" {
+// the distinct secret forms an upstream may echo back, longest first: the full
+// stored value, the bare key of a stored "Bearer <key>", and (when query
+// substitution is enabled) their query-escaped forms
+func scrubNeedles(c *credential) []string {
+	if c.Placeholder == "" || c.value == "" {
 		return nil
 	}
-	scrubHeader(resp.Header, value, placeholder)
-	if err := rewriteBody(&resp.Body, &resp.ContentLength, value, placeholder); err != nil {
-		return err
+	candidates := []string{c.value, secretOf(c.value)}
+	if c.Substitute {
+		candidates = append(candidates, url.QueryEscape(c.value), url.QueryEscape(secretOf(c.value)))
 	}
-	if resp.ContentLength > 0 {
-		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	var needles []string
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		dup := false
+		for _, seen := range needles {
+			if seen == candidate {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			needles = append(needles, candidate)
+		}
 	}
-	return nil
+	return needles
 }
 
-func scrubHeader(header http.Header, value, placeholder string) {
-	if placeholder == "" || value == "" {
+// an upstream that echoes a request back would hand the guest the real value,
+// which is the one way a credential leaks through a proxy that never gives it
+// out. the placeholder goes back where it came from in headers, trailers, and
+// streamed response bodies of any size without buffering or stalling SSE
+func scrub(resp *http.Response, needles []string, placeholder string) {
+	if placeholder == "" || len(needles) == 0 {
+		return
+	}
+	scrubHeaders(resp.Header, needles, placeholder)
+	if resp.Body == nil || resp.Body == http.NoBody {
+		return
+	}
+	byteNeedles := make([][]byte, len(needles))
+	for i, n := range needles {
+		byteNeedles[i] = []byte(n)
+	}
+	resp.Body = &scrubReader{
+		src:         resp.Body,
+		trailer:     resp.Trailer,
+		needles:     byteNeedles,
+		strings:     needles,
+		replacement: []byte(placeholder),
+		placeholder: placeholder,
+		buf:         make([]byte, 32*1024),
+	}
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+}
+
+func scrubHeaders(header http.Header, needles []string, placeholder string) {
+	if placeholder == "" || len(needles) == 0 || header == nil {
 		return
 	}
 	for name, values := range header {
 		for at, text := range values {
-			header[name][at] = strings.ReplaceAll(text, value, placeholder)
+			for _, needle := range needles {
+				text = strings.ReplaceAll(text, needle, placeholder)
+			}
+			header[name][at] = text
 		}
 	}
+}
+
+type scrubReader struct {
+	src         io.ReadCloser
+	trailer     http.Header
+	needles     [][]byte
+	strings     []string
+	replacement []byte
+	placeholder string
+	buf         []byte
+	pending     []byte
+	ready       []byte
+	eof         bool
+}
+
+func (r *scrubReader) Close() error { return r.src.Close() }
+
+func (r *scrubReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(r.ready) == 0 {
+		if r.eof {
+			return 0, io.EOF
+		}
+		n, err := r.src.Read(r.buf)
+		if n > 0 {
+			r.pending = append(r.pending, r.buf[:n]...)
+		}
+		if err == io.EOF {
+			r.eof = true
+			out, tail := replaceNeedles(r.pending, r.needles, r.replacement)
+			r.ready = append(out, tail...)
+			r.pending = nil
+			scrubHeaders(r.trailer, r.strings, r.placeholder)
+			break
+		}
+		if err != nil {
+			if len(r.pending) > 0 {
+				out, tail := replaceNeedles(r.pending, r.needles, r.replacement)
+				r.ready = append(out, tail...)
+				r.pending = nil
+				copied := copy(p, r.ready)
+				r.ready = r.ready[copied:]
+				return copied, err
+			}
+			return 0, err
+		}
+		if len(r.pending) == 0 {
+			continue
+		}
+		// hold only the longest suffix of the unreplaced tail that is a proper
+		// prefix of a needle, so non-matching SSE frames flush immediately and
+		// replacements are never re-scanned
+		out, tail := replaceNeedles(r.pending, r.needles, r.replacement)
+		hold := longestPrefixSuffix(tail, r.needles)
+		emit := len(tail) - hold
+		if len(out) > 0 || emit > 0 {
+			r.ready = append(out, tail[:emit]...)
+			r.pending = append(r.pending[:0], tail[emit:]...)
+		} else {
+			r.pending = append(r.pending[:0], tail...)
+		}
+	}
+	copied := copy(p, r.ready)
+	r.ready = r.ready[copied:]
+	if len(r.ready) == 0 && r.eof {
+		return copied, io.EOF
+	}
+	return copied, nil
+}
+
+// replaceNeedles scans input left to right, replacing each earliest match
+// (preferring earlier/longer needles on ties) and returning the output through
+// the last replacement separately from the unreplaced trailing bytes
+func replaceNeedles(input []byte, needles [][]byte, replacement []byte) (replaced, tail []byte) {
+	pos := 0
+	for pos < len(input) {
+		bestAt := -1
+		bestLen := 0
+		for _, needle := range needles {
+			idx := bytes.Index(input[pos:], needle)
+			if idx < 0 {
+				continue
+			}
+			if bestAt < 0 || idx < bestAt || (idx == bestAt && len(needle) > bestLen) {
+				bestAt = idx
+				bestLen = len(needle)
+			}
+		}
+		if bestAt < 0 {
+			return replaced, input[pos:]
+		}
+		replaced = append(replaced, input[pos:pos+bestAt]...)
+		replaced = append(replaced, replacement...)
+		pos += bestAt + bestLen
+	}
+	return replaced, nil
+}
+
+// longestPrefixSuffix returns the length of the longest suffix of tail that is
+// a proper prefix of any needle
+func longestPrefixSuffix(tail []byte, needles [][]byte) int {
+	maxHold := 0
+	for _, needle := range needles {
+		limit := min(len(tail), len(needle)-1)
+		for k := limit; k > maxHold; k-- {
+			if bytes.Equal(tail[len(tail)-k:], needle[:k]) {
+				maxHold = k
+				break
+			}
+		}
+	}
+	return maxHold
 }
 
 // the part of a value an upstream holds as the secret: a stored
@@ -312,9 +483,9 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func forward(c *credential, uri, header, headerValue string, w http.ResponseWriter, r *http.Request) {
-	value, upstream := c.value, c.upstream
-	secret := secretOf(value)
+func forward(c *credential, uri, header, headerValue string, upstreamTransport http.RoundTripper, w http.ResponseWriter, r *http.Request) {
+	upstream := c.upstream
+	needles := scrubNeedles(c)
 	status := http.StatusBadGateway
 	proxy := &httputil.ReverseProxy{
 		// the proxy relays an interim response from a trace hook of its own,
@@ -322,11 +493,10 @@ func forward(c *credential, uri, header, headerValue string, w http.ResponseWrit
 		// of it on the same header map
 		Transport: roundTripper(func(out *http.Request) (*http.Response, error) {
 			trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
-				scrubHeader(http.Header(header), value, c.Placeholder)
-				scrubHeader(http.Header(header), secret, c.Placeholder)
+				scrubHeaders(http.Header(header), needles, c.Placeholder)
 				return nil
 			}}
-			return transport.RoundTrip(out.WithContext(httptrace.WithClientTrace(out.Context(), trace)))
+			return upstreamTransport.RoundTrip(out.WithContext(httptrace.WithClientTrace(out.Context(), trace)))
 		}),
 		// server-sent events and other long-lived streams must not be held
 		FlushInterval: -1,
@@ -347,10 +517,8 @@ func forward(c *credential, uri, header, headerValue string, w http.ResponseWrit
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			status = resp.StatusCode
-			if err := scrub(resp, value, c.Placeholder); err != nil {
-				return err
-			}
-			return scrub(resp, secret, c.Placeholder)
+			scrub(resp, needles, c.Placeholder)
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			log.Printf("fencr: %s: %v", c.Name, err)
@@ -364,13 +532,29 @@ func forward(c *credential, uri, header, headerValue string, w http.ResponseWrit
 	proxy.ServeHTTP(w, r)
 }
 
-// without this the transport asks for gzip itself and hands back a
-// decompressed body with no length, which the scrub forwards untouched
-var transport = func() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DisableCompression = true
-	return t
-}()
+// clean transport with no ProxyFromEnvironment, compression disabled so the
+// scrubber sees plaintext, and dialPublic on every non-loopback upstream
+func newTransport(blocked []netip.Prefix, hostTLS bool) *http.Transport {
+	loopbackDialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Transport{
+		DisableCompression:    true,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if host == "127.0.0.1" {
+				return loopbackDialer.DialContext(ctx, network, addr)
+			}
+			return dialPublicContext(ctx, host, port, blocked, hostTLS)
+		},
+	}
+}
 
 // one line per request in the journal: what it was and how it ended, never
 // a header, since the credential and whatever the guest sent live there

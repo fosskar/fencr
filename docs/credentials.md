@@ -224,8 +224,7 @@ If an upstream echoes a request back — some APIs reflect payloads in errors
 or debug endpoints — the proxy rewrites the credential out of the response
 before the guest reads it, putting the placeholder back where the value was.
 For a value stored as `Bearer <key>`, the key alone is rewritten too. This
-covers response headers and bodies up to 1 MiB; a streamed or unmeasured
-body is forwarded untouched.
+covers response headers, trailers, and streamed response bodies of any size.
 
 HTTP method/path rules do not understand MCP tools. Use the separate
 [MCP gateway](mcp-gateway.md) for tool-level permissions.

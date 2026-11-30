@@ -60,11 +60,6 @@ let
     	systemctlBin  = "${pkgs.systemd}/bin/systemctl"
     	journalctlBin = "${pkgs.systemd}/bin/journalctl"
     	nftBin        = "${pkgs.nftables}/bin/nft"
-    	cpBin         = "${pkgs.coreutils}/bin/cp"
-    	statBin       = "${pkgs.coreutils}/bin/stat"
-    	lsattrBin     = "${pkgs.e2fsprogs}/bin/lsattr"
-    	chattrBin     = "${pkgs.e2fsprogs}/bin/chattr"
-    	curlBin       = "${pkgs.curl}/bin/curl"
     )
   '';
 
@@ -74,6 +69,7 @@ let
     mkdir -p "$out"
     cp ${./go.mod} "$out/go.mod"
     cp ${./cli.go} "$out/cli.go"
+    cp ${./cli_test.go} "$out/cli_test.go"
     cp ${../domain.go} "$out/domain.go"
     cp ${tables} "$out/tables.go"
   '';

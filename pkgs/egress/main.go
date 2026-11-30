@@ -49,7 +49,7 @@ type config struct {
 	Denied      []string     `json:"denied"`
 	Credentials []credential `json:"credentials"`
 
-	blocked []*net.IPNet
+	blocked []netip.Prefix
 	screen  screen
 }
 
@@ -105,11 +105,11 @@ func load(path string) (*config, error) {
 		return nil, fmt.Errorf("%s: no blocked ranges", path)
 	}
 	for _, entry := range cfg.Blocked {
-		_, network, err := net.ParseCIDR(entry)
+		network, err := netip.ParsePrefix(entry)
 		if err != nil {
 			return nil, fmt.Errorf("%s: blocked %q is not a network", path, entry)
 		}
-		cfg.blocked = append(cfg.blocked, network)
+		cfg.blocked = append(cfg.blocked, network.Masked())
 	}
 	// a relay with nothing to screen would pass the host's view through
 	if cfg.Resolver != "" && len(cfg.Private) == 0 {
@@ -154,6 +154,10 @@ func load(path string) (*config, error) {
 
 func run(cfg *config) error {
 	bridge := net.ParseIP(cfg.Bridge)
+	if nonlocalBindEnabled() {
+		log.Print("warning: net.ipv4.ip_nonlocal_bind appears enabled; host-owned address detection will fail closed")
+		cfg.screen.nonlocalBind = true
+	}
 
 	intercept := map[string][]*credential{}
 	for i := range cfg.Credentials {
@@ -174,7 +178,7 @@ func run(cfg *config) error {
 			return err
 		}
 		terminator = &http.Server{
-			Handler:           handler(intercept),
+			Handler:           handler(intercept, newTransport(cfg.blocked, cfg.HostTLS)),
 			TLSConfig:         &tls.Config{GetCertificate: authority.certificate, MinVersion: tls.VersionTLS12},
 			ReadHeaderTimeout: 30 * time.Second,
 			IdleTimeout:       120 * time.Second,
@@ -300,6 +304,12 @@ func (l *listeners) unused() error {
 	return nil
 }
 
+// cap concurrent TLS splices so a guest cannot exhaust LimitNOFILE and push
+// host-address probing or DNS handling into EMFILE
+const maxSplices = 256
+
+var spliceSlots = make(chan struct{}, maxSplices)
+
 func route(cfg *config, intercept map[string][]*credential, handover chan net.Conn, conn net.Conn) {
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		conn.Close()
@@ -327,6 +337,14 @@ func route(cfg *config, intercept map[string][]*credential, handover chan net.Co
 		conn.Close()
 		return
 	}
+	select {
+	case spliceSlots <- struct{}{}:
+		defer func() { <-spliceSlots }()
+	default:
+		log.Printf("relay: %s: too many concurrent splices", name)
+		conn.Close()
+		return
+	}
 	log.Printf("allow %s", name)
 	splice(replayed, name, cfg.blocked, cfg.HostTLS)
 }
@@ -334,7 +352,7 @@ func route(cfg *config, intercept map[string][]*credential, handover chan net.Co
 // the unit's IPAddressDeny is what keeps an allowed name out of the lan, so
 // a refused destination shows up as a dial that never completes. only that
 // is worth a line; a copy ends when one side hangs up, which is not news
-func splice(client net.Conn, name string, blocked []*net.IPNet, hostTLS bool) {
+func splice(client net.Conn, name string, blocked []netip.Prefix, hostTLS bool) {
 	defer client.Close()
 	upstream, err := dialPublic(name, "443", blocked, hostTLS)
 	if err != nil {
@@ -355,9 +373,13 @@ func splice(client net.Conn, name string, blocked []*net.IPNet, hostTLS bool) {
 // stops the special-use ranges, but IPAddressAllow has to carry the sandbox's own
 // subnet so the guest stays reachable, and that /26 outranks the /8; a
 // granted name resolving onto the bridge or the guest is refused here
-func dialPublic(name, port string, blocked []*net.IPNet, hostTLS bool) (net.Conn, error) {
+func dialPublic(name, port string, blocked []netip.Prefix, hostTLS bool) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return dialPublicContext(ctx, name, port, blocked, hostTLS)
+}
+
+func dialPublicContext(ctx context.Context, name, port string, blocked []netip.Prefix, hostTLS bool) (net.Conn, error) {
 	resolved, err := net.DefaultResolver.LookupIP(ctx, "ip4", name)
 	if err != nil {
 		return nil, err
@@ -366,9 +388,10 @@ func dialPublic(name, port string, blocked []*net.IPNet, hostTLS bool) (net.Conn
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("dial %s: every address is loopback, 0.0.0.0/8, the host's own or on the sandbox's own subnet", name)
 	}
+	dialer := net.Dialer{Timeout: 10 * time.Second}
 	var failure error
 	for _, address := range addresses {
-		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(address.String(), port), 10*time.Second)
+		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(address.String(), port))
 		if err == nil {
 			return conn, nil
 		}
@@ -381,27 +404,23 @@ func dialPublic(name, port string, blocked []*net.IPNet, hostTLS bool) (net.Conn
 // address the host holds reaches its listeners there; IPAddressDeny judges
 // neither as loopback. the host is reached through a splice only when the
 // sandbox holds host:443, the port every splice dials
-func publicAddresses(resolved []net.IP, blocked []*net.IPNet, hostTLS bool) []net.IP {
-	var addresses []net.IP
-	for _, address := range resolved {
-		if address.IsLoopback() || address.To4() == nil || address.To4()[0] == 0 || withinAny(blocked, address) {
+func publicAddresses(resolved []net.IP, blocked []netip.Prefix, hostTLS bool) []netip.Addr {
+	var addresses []netip.Addr
+	for _, raw := range resolved {
+		v4 := raw.To4()
+		if v4 == nil {
 			continue
 		}
-		if owned, ok := netip.AddrFromSlice(address.To4()); ok && !hostTLS && hostOwns(owned) {
+		address, ok := netip.AddrFromSlice(v4)
+		if !ok || address.IsLoopback() || v4[0] == 0 || withinPrefixes(blocked, address) {
+			continue
+		}
+		if !hostTLS && hostOwns(address, true) {
 			continue
 		}
 		addresses = append(addresses, address)
 	}
 	return addresses
-}
-
-func withinAny(networks []*net.IPNet, address net.IP) bool {
-	for _, network := range networks {
-		if network.Contains(address) {
-			return true
-		}
-	}
-	return false
 }
 
 type halfCloser interface{ CloseWrite() error }
@@ -440,6 +459,12 @@ type channelListener struct {
 	addr  net.Addr
 }
 
-func (l channelListener) Accept() (net.Conn, error) { return <-l.conns, nil }
-func (l channelListener) Close() error              { return nil }
-func (l channelListener) Addr() net.Addr            { return l.addr }
+func (l channelListener) Accept() (net.Conn, error) {
+	conn, ok := <-l.conns
+	if !ok {
+		return nil, io.EOF
+	}
+	return conn, nil
+}
+func (l channelListener) Close() error   { return nil }
+func (l channelListener) Addr() net.Addr { return l.addr }

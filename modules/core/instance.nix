@@ -16,6 +16,7 @@ let
     parseOutbound
     credentialsOf
     credentialDomainError
+    credentialUpstreamError
     credentialSecretError
     credentialAllowErrors
     credentialId
@@ -23,6 +24,7 @@ let
 
     domainPatternError
     domainCovers
+    sshKeyError
     duplicates
     guestFields
     ;
@@ -182,6 +184,21 @@ in
   # secrets and credentials become systemd credential ids
   credentialId = value: builtins.match "[A-Za-z0-9_.-]+" value != null;
 
+  # keys are interpolated into fencr-jump-<name>'s authorized_keys after a
+  # restrict,port-forwarding,permitopen="..." prefix: a newline would inject a
+  # second unrestricted key, and leading options would silently break or alter it
+  sshKeyError =
+    key:
+    if lib.hasInfix "\n" key || lib.hasInfix "\r" key then
+      "ssh key contains a newline; pass one bare public key per list element"
+    else if
+      builtins.match "(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)[A-Za-z0-9@._-]+ [A-Za-z0-9+/=]+([ \t].*)?" key
+      == null
+    then
+      "ssh key must be a bare public key without leading authorized_keys options"
+    else
+      null;
+
   # "*github.com" would also match evilgithub.com, and stray metacharacters
   # widen an allowlist silently
   domainPatternError =
@@ -306,7 +323,10 @@ in
         ) (lib.filter (credential: lib.elem credential.name caMemberNames) granted)
         ++ map (error: "${name}: ${error}") (
           lib.filter (error: error != null) (
-            map credentialDomainError granted ++ map credentialSecretError granted
+            map credentialUpstreamError granted
+            ++ map credentialDomainError granted
+            ++ map credentialSecretError granted
+            ++ map sshKeyError sshKeys
           )
           ++ lib.concatMap credentialAllowErrors granted
         )

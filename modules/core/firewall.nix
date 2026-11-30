@@ -11,12 +11,33 @@ let
     inputRules
     outputRules
     ;
-  # `fencr status` sums these tags; a kind ending in blocked is a drop
+  # `fencr status` sums these tags; a kind ending in blocked is a drop.
+  # each kind gets one log+drop subchain so the match (including ct count and
+  # the special-use address set) is evaluated once instead of twice
   tag = cfg: kind: "fencr:${cfg.name}:${kind}";
-  drop = cfg: match: kind: ''
-    ${match} limit rate 5/second log prefix "${tag cfg kind}: "
-    ${match} counter drop comment "${tag cfg kind}"
+  drop = _cfg: match: kind: ''
+    ${match} goto drop-${kind}
   '';
+  dropChain = cfg: kind: ''
+    chain drop-${kind} {
+      limit rate 5/second log prefix "${tag cfg kind}: "
+      counter drop comment "${tag cfg kind}"
+    }
+  '';
+  dropKindsOf =
+    cfg:
+    [
+      "spoof-blocked"
+      "connections-blocked"
+    ]
+    ++ lib.optional cfg.dnsEgress "dns-blocked"
+    ++ lib.optional cfg.internet "private-blocked"
+    ++ lib.optional (!cfg.internet) "blocked"
+    ++ lib.optional cfg.egress "local-blocked"
+    ++ [
+      "host-blocked"
+      "guest-blocked"
+    ];
   # every rule after this one keys on the interface, and the host's
   # reverse-path check may be loose: a guest sending as another sandbox's
   # address would get that sandbox's masquerade and replies
@@ -89,9 +110,11 @@ in
     cfg:
     ''
       iifname "${cfg.bridge}" meta nfproto ipv6 drop
-      iifname "${cfg.bridge}" ct state established,related ct direction reply accept
     ''
     + spoofed cfg
+    + ''
+      iifname "${cfg.bridge}" ct state established,related ct direction reply accept
+    ''
     + connectionCap cfg
     # the egress unit listens on the bridge address, which the host itself
     # reaches over lo: the rules below scope the door to the bridge, so a
@@ -170,6 +193,7 @@ in
           type filter hook output priority filter - 1; policy accept;
           ${outputRules cfg}
         }
+        ${lib.concatMapStrings (dropChain cfg) (dropKindsOf cfg)}
       '';
     };
   };

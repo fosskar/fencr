@@ -34,76 +34,78 @@ in
       secrets = instance.secrets != { };
       secretsReload = secrets && instance.secretsRestartOnChange;
       trusted = instance.credentials != [ ];
+      # boot-time tar relay over vsock: served from systemd credentials under a
+      # throwaway uid, and closed after the first successful fetch since vsock
+      # carries no guest uid. no SocketUser: pid 1 would chown the socket by
+      # path in a directory the sandbox's user owns; that directory's 0700 keeps
+      # other users off it
+      vsockTarRelay =
+        {
+          unit,
+          description,
+          port,
+          loadCredential,
+          extraDeps ? [ ],
+        }:
+        {
+          service."${unit}@" = {
+            inherit description;
+            after = [ microvmUnit ] ++ extraDeps;
+            requisite = [ microvmUnit ];
+            requires = extraDeps;
+            partOf = [ microvmUnit ];
+            unitConfig.CollectMode = "inactive-or-failed";
+            serviceConfig = hardened // {
+              DynamicUser = true;
+              StandardInput = "socket";
+              StandardError = "journal";
+              RestrictAddressFamilies = "none";
+              LoadCredential = loadCredential;
+              ExecStart = pkgs.writeShellScript unit ''
+                exec ${pkgs.gnutar}/bin/tar -C "$CREDENTIALS_DIRECTORY" -cf - .
+              '';
+              ExecStopPost =
+                "+"
+                + pkgs.writeShellScript "${unit}-served" ''
+                  if [ "$SERVICE_RESULT" = success ]; then
+                    exec ${pkgs.systemd}/bin/systemctl --no-block stop ${unit}.socket
+                  fi
+                '';
+            };
+          };
+          # only the microvm unit pulls this in: armed by sockets.target, a
+          # switch would open it again under a guest that has long fetched
+          socket.${unit} = {
+            inherit description;
+            socketConfig = {
+              ListenStream = "${vsockOf instance.name}_${toString port}";
+              SocketMode = "0666";
+              Accept = true;
+              MaxConnections = 1;
+            };
+          };
+        };
+      secretsRelay = lib.optionalAttrs secrets (vsockTarRelay {
+        unit = units.secrets;
+        description = "raw secrets for ${instance.name}";
+        port = secretsPort;
+        loadCredential = lib.mapAttrsToList (
+          secretName: source: "${secretName}:${source}"
+        ) instance.secrets;
+      });
+      trustRelay = lib.optionalAttrs trusted (vsockTarRelay {
+        unit = units.trust;
+        description = "certificate authority for ${instance.name}";
+        port = trustPort;
+        loadCredential = [ "${guestTrust.member}:${caCertOf instance.name}" ];
+        extraDeps = ca;
+      });
     in
     {
       services =
         checkpoints.services
-        // lib.optionalAttrs secrets {
-          "${units.secrets}@" = {
-            description = "raw secrets for ${instance.name}";
-            after = [ microvmUnit ] ++ ca;
-            requisite = [ microvmUnit ];
-            requires = ca;
-            partOf = [ microvmUnit ];
-            unitConfig.CollectMode = "inactive-or-failed";
-            # served from systemd credentials, so no secret touches the store
-            # or a disk; a throwaway uid shares nothing with the hypervisor
-            serviceConfig = hardened // {
-              DynamicUser = true;
-              StandardInput = "socket";
-              StandardError = "journal";
-              RestrictAddressFamilies = "none";
-              LoadCredential = lib.mapAttrsToList (
-                secretName: source: "${secretName}:${source}"
-              ) instance.secrets;
-              ExecStart = pkgs.writeShellScript "fencr-${instance.name}-secrets" ''
-                exec ${pkgs.gnutar}/bin/tar -C "$CREDENTIALS_DIRECTORY" -cf - .
-              '';
-              # vsock carries no guest uid, so any guest process could fetch
-              # again what only guest root may read. the boot fetch runs before
-              # any payload does; after it, the door is closed until the guest
-              # starts again
-              ExecStopPost =
-                "+"
-                + pkgs.writeShellScript "fencr-${instance.name}-secrets-served" ''
-                  if [ "$SERVICE_RESULT" = success ]; then
-                    exec ${pkgs.systemd}/bin/systemctl --no-block stop ${units.secrets}.socket
-                  fi
-                '';
-            };
-          };
-        }
-        // lib.optionalAttrs trusted {
-          # the authority is what makes the interception work, so it travels
-          # with the credentials rather than among the guest's raw secrets
-          "${units.trust}@" = {
-            description = "certificate authority for ${instance.name}";
-            after = [ microvmUnit ] ++ ca;
-            requisite = [ microvmUnit ];
-            requires = ca;
-            partOf = [ microvmUnit ];
-            unitConfig.CollectMode = "inactive-or-failed";
-            serviceConfig = hardened // {
-              DynamicUser = true;
-              StandardInput = "socket";
-              StandardError = "journal";
-              RestrictAddressFamilies = "none";
-              LoadCredential = [ "${guestTrust.member}:${caCertOf instance.name}" ];
-              ExecStart = pkgs.writeShellScript "fencr-${instance.name}-trust" ''
-                exec ${pkgs.gnutar}/bin/tar -C "$CREDENTIALS_DIRECTORY" -cf - .
-              '';
-              # the certificate is public, but every connection is a unit pid 1
-              # starts, and one that is starting holds up a stop of the guest
-              ExecStopPost =
-                "+"
-                + pkgs.writeShellScript "fencr-${instance.name}-trust-served" ''
-                  if [ "$SERVICE_RESULT" = success ]; then
-                    exec ${pkgs.systemd}/bin/systemctl --no-block stop ${units.trust}.socket
-                  fi
-                '';
-            };
-          };
-        }
+        // (secretsRelay.service or { })
+        // (trustRelay.service or { })
         // lib.optionalAttrs instance.egress {
           ${units.egress} = {
             description = "egress and credentials for ${instance.name}";
@@ -132,9 +134,6 @@ in
             };
           };
         };
-      # no SocketUser: pid 1 would chown the socket by path after binding it,
-      # in a directory the sandbox's user owns and can swap a symlink into.
-      # that directory's 0700 is what keeps other users off the socket
       sockets =
         lib.optionalAttrs instance.egress {
           # pid 1 holds the guest's doors while the unit restarts, so no other
@@ -152,31 +151,8 @@ in
             };
           };
         }
-        // lib.optionalAttrs trusted {
-          # like the secrets relay: one fetch per start of the guest
-          ${units.trust} = {
-            description = "certificate authority for ${instance.name}";
-            socketConfig = {
-              ListenStream = "${vsockOf instance.name}_${toString trustPort}";
-              SocketMode = "0666";
-              Accept = true;
-              MaxConnections = 4;
-            };
-          };
-        }
-        // lib.optionalAttrs secrets {
-          # only the microvm unit pulls this in: armed by sockets.target, a
-          # switch would open it again under a guest that has long fetched
-          ${units.secrets} = {
-            description = "raw secrets for ${instance.name}";
-            socketConfig = {
-              ListenStream = "${vsockOf instance.name}_${toString secretsPort}";
-              SocketMode = "0666";
-              Accept = true;
-              MaxConnections = 4;
-            };
-          };
-        };
+        // (trustRelay.socket or { })
+        // (secretsRelay.socket or { });
       # the guest fetches its raw secrets once per start, and a path unit can
       # only start a unit, so the service it starts restarts the sandbox
       paths = lib.optionalAttrs secretsReload {

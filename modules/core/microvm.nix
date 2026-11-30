@@ -29,14 +29,16 @@ in
       # load, or was stopped, must not leave the guest running unconfined
       requires = [ "nftables.service" ];
       # the relays serve one fetch per boot and then close; every start of
-      # the guest, restarts included, pulls them in again
+      # the guest, restarts included, pulls them in before firecracker boots
       wants =
         lib.optional (instance.secrets != { }) "${(unitsOf instance.name).secrets}.socket"
         ++ lib.optional (instance.credentials != [ ]) "${(unitsOf instance.name).trust}.socket";
       after = [
         "network.target"
         "nftables.service"
-      ];
+      ]
+      ++ lib.optional (instance.secrets != { }) "${(unitsOf instance.name).secrets}.socket"
+      ++ lib.optional (instance.credentials != [ ]) "${(unitsOf instance.name).trust}.socket";
       # the relay reads the sources only once the guest asks, and a missing one
       # hands the guest an empty stream. pid 1 checks, outside the empty root
       unitConfig.AssertPathExists = lib.attrValues instance.secrets;
