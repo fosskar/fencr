@@ -9,7 +9,7 @@
 [![NixOS flake](https://img.shields.io/badge/NixOS-flake-5277C3?style=flat&logo=nixos&logoColor=white)](flake.nix)
 [![microVM: Firecracker](https://img.shields.io/badge/microVM-Firecracker-FF9900?style=flat)](https://firecracker-microvm.github.io/)
 
-[Overview](#overview) • [Features](#features) • [Getting started](#getting-started) • [How it works](#how-it-works) • [Security](#security) • [Development](#development) • [Documentation](#documentation)
+[Overview](#overview) • [Features](#features) • [Getting started](#getting-started) • [How it works](#how-it-works) • [Security](#security) • [How it compares](#how-it-compares) • [Development](#development) • [Documentation](#documentation)
 
 </div>
 
@@ -230,6 +230,46 @@ so fencr runs the static musl build.
 fencr is early. The interfaces here work and are covered by the checks in
 `checks/`, up to a guest booting under nested KVM, but options may still
 change.
+
+## How it compares
+
+fencr does not try to invent a new isolation model. The industry playbook for
+running autonomous AI agents has converged on the same pieces: a Firecracker
+microVM, blocked LAN/host egress, domain allowlists, host-held API keys behind
+a per-sandbox CA, disk checkpoints and tool-level MCP gating. On NixOS, putting
+all of those together cleanly — nftables, DNS screening, TLS interception,
+systemd hardening and jump SSH — usually means hand-rolling and maintaining
+your own glue. fencr bundles that baseline into one declarative module.
+
+| Boundary | Containers / `bwrap` (`jail.nix`, Docker) | Plain `microvm.nix` (DIY) | Cloud / daemon sandboxes (E2B, Fly Sprites, Docker Sandboxes) | **fencr** |
+| --- | --- | --- | --- | --- |
+| **Isolation** | Shared host kernel | Firecracker / KVM | Firecracker / container | Firecracker (musl seccomp, empty tmpfs root, unprivileged user & TAP) |
+| **Deployment model** | Local CLI / daemon | Declarative NixOS | Imperative daemon / SaaS | Declarative NixOS (`nixos-rebuild`), system-scoped |
+| **LAN & host blocking** | Manual / opt-in | DIY nftables | Yes | Built-in per-sandbox nftables (`filter - 1`) |
+| **Domain allowlists** | Proxy env vars (if any) | DIY | Usually `HTTPS_PROXY` | Transparent SNI on 443 — no proxy env vars to ignore |
+| **DNS behind local resolvers** | Host / public resolver | DIY | Usually public DNS | Relays host stub (works behind Unbound / forced LAN DNS) while refusing private/split-DNS answers |
+| **Host-held API keys** | Usually env vars inside | DIY | Growing standard (per-sandbox CA) | Per-sandbox CA, method/path `allow` rules, streaming response scrubbing |
+| **MCP tool permissions** | Separate proxy | DIY | Separate gateway + tokens | Optional built-in gateway identified by vsock socket (no tokens, works with `outbound = [ ]`) |
+| **Checkpoints / undo** | External | DIY | Snapshots (disk / memory) | Reflink disk checkpoints on stop, timer or demand |
+
+Where fencr deliberately goes past a minimal sandbox:
+
+- **No proxy cooperation required.** Domain grants work transparently at the
+  TLS handshake, so binaries that ignore `HTTPS_PROXY` still obey the
+  allowlist.
+- **Works on real self-hosted networks.** If your LAN forces a local resolver
+  such as Unbound and blocks outbound port 53, `"internet"` mode still resolves
+  through the host's stub while screening private answers, reverse lookups and
+  address-carrying records (`SVCB`/`HTTPS`/etc.) so your LAN naming stays hidden.
+- **Defense in depth around credentials and MCP.** Every sandbox gets its own
+  CA, method/path `allow` scoping, streaming response scrubbing, and (for MCP)
+  unforgeable per-sandbox vsock sockets with isolated dynamic-user stdio
+  backends.
+
+Where another tool is a better fit: if you want fast, disposable local sandboxes
+that mount your laptop's working tree for interactive coding sessions,
+`jail.nix`, `bwrap` or Docker Sandboxes are lighter and built for that workflow.
+fencr is built for persistent, declarative sandboxes on a NixOS host.
 
 ## Development
 
