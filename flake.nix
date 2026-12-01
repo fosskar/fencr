@@ -7,14 +7,9 @@
       url = "github:microvm-nix/microvm.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    treefmt-nix = {
-      url = "github:numtide/treefmt-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     nixbot = {
       url = "github:Mic92/nixbot";
       inputs.nixpkgs.follows = "nixpkgs";
-      inputs.treefmt-nix.follows = "treefmt-nix";
     };
   };
 
@@ -23,7 +18,6 @@
       self,
       nixpkgs,
       nixbot,
-      treefmt-nix,
       ...
     }@inputs:
     let
@@ -32,7 +26,7 @@
         "aarch64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      treefmtFor = forAllSystems (pkgs: treefmt-nix.lib.evalModule pkgs ./treefmt.nix);
+      treefmtFor = forAllSystems (pkgs: pkgs.treefmt.withConfig ./treefmt.nix);
     in
     {
       nixosModules = {
@@ -51,7 +45,7 @@
       };
 
       checks = forAllSystems (pkgs: {
-        formatting = treefmtFor.${pkgs.stdenv.hostPlatform.system}.config.build.check self;
+        formatting = treefmtFor.${pkgs.stdenv.hostPlatform.system}.check self;
 
         nixos-module =
           (nixpkgs.lib.nixosSystem {
@@ -75,13 +69,11 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            treefmtFor.${pkgs.stdenv.hostPlatform.system}.config.build.wrapper
+            treefmtFor.${pkgs.stdenv.hostPlatform.system}
           ];
         };
       });
 
-      formatter = forAllSystems (
-        pkgs: treefmtFor.${pkgs.stdenv.hostPlatform.system}.config.build.wrapper
-      );
+      formatter = forAllSystems (pkgs: treefmtFor.${pkgs.stdenv.hostPlatform.system});
     };
 }
