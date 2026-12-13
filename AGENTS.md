@@ -1,4 +1,4 @@
-# fencr agent playbook
+# fencr
 
 Sealed Firecracker microVM sandboxes for AI agents, declared through `nixosModules.fencr` (and `nixosModules.default`).
 
