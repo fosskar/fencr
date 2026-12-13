@@ -1,29 +1,13 @@
 # fencr
 
-<div align="center">
-
-*Sealed Firecracker microVM sandboxes for AI agents on NixOS*
-
-[![nixbot](https://nixbot.fosskar.eu/badge/460332d5-0e2a-4b0f-abd5-94932856c103.svg)](https://nixbot.fosskar.eu/repos/github/fosskar/fencr)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat)](LICENSE)
-[![NixOS flake](https://img.shields.io/badge/NixOS-flake-5277C3?style=flat&logo=nixos&logoColor=white)](flake.nix)
-[![microVM: Firecracker](https://img.shields.io/badge/microVM-Firecracker-FF9900?style=flat)](https://firecracker-microvm.github.io/)
-
-[Example](#example) • [How it compares](#how-it-compares) • [Security](#security) • [Documentation](#documentation)
-
-</div>
-
-______________________________________________________________________
-
-fencr bundles the established security practices for running autonomous AI
-agents — [Firecracker](https://firecracker-microvm.github.io/) microVMs,
+fencr bundles [Firecracker](https://firecracker-microvm.github.io/) microVMs,
 default-closed LAN/host networking, transparent domain allowlists, host-held
-API credentials, disk checkpoints and optional MCP tool gating — into one
+API credentials, disk checkpoints, and optional MCP tool gating into one
 declarative NixOS module (`nixosModules.fencr`).
 
-fencr ships no agent, clones no repositories and mounts no host working tree.
-You pass your workload as ordinary NixOS modules in `services`; fencr owns the
-sandbox and the boundary around it. *Pronounced **fencer** /ˈfɛnsər/.*
+fencr does not bundle an agent, clone repositories, or mount a host working
+tree. You pass your workload as ordinary NixOS modules in `services`, while
+fencr manages the sandbox and its host boundary. *Pronounced **fencer** /ˈfɛnsər/.*
 
 ## Example
 
@@ -55,7 +39,7 @@ Add `inputs.fencr.url = "github:fosskar/fencr";` on a NixOS host with KVM and
 ```
 
 Deploy with `nixos-rebuild`, connect with `ssh myagent`, and inspect what the
-sandbox reached or tried to reach:
+sandbox connected to or tried to contact:
 
 ```console
 $ sudo fencr status myagent
@@ -85,8 +69,8 @@ limits, checkpoints and host prerequisites.
 
 ## How it compares
 
-fencr does not try to reinvent sandboxing — it packages the host glue
-(nftables, DNS screening, per-sandbox CAs, egress proxies, jump SSH and systemd
+fencr does not try to reinvent sandboxing. It packages the host glue
+(nftables, DNS screening, per-sandbox CAs, egress proxies, jump SSH, and systemd
 hardening) so you do not have to hand-roll and maintain it yourself.
 
 | Boundary | Containers / `bwrap` (`jail.nix`, Docker) | Plain `microvm.nix` | Cloud / daemon sandboxes (E2B, Fly Sprites, Docker Sandboxes) | **fencr** |
@@ -114,7 +98,7 @@ read-only root with only `/dev/kvm` and `/dev/net/tun`.
 SSH grants guest root (intended) and requires an authorized key; `inbound`
 ports are open to all host processes without authentication; and credential
 `allow` rules scope methods and paths, not what a permitted API call can do.
-fencr is early — options may still change.
+fencr is early, and options may still change.
 
 ## Documentation
 
@@ -127,6 +111,6 @@ fencr is early — options may still change.
 | [MCP gateway](docs/mcp-gateway.md) | Tool permissions, HTTP and stdio backends |
 | [Access and operation](docs/access.md) | SSH, `fencr status`, checkpoints, restore and `debugfs` |
 
-Design rationale lives in [docs/decisions/](docs/decisions/). For development,
+Design rationale is in [docs/decisions/](docs/decisions/). For development,
 run `nix develop`, `nix fmt`, and `nix flake check` (covers `x86_64-linux` and
 `aarch64-linux`, including nested-KVM boot tests).
