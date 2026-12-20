@@ -23,7 +23,8 @@ in
 _args: {
   onSchedule.update-flake-inputs = {
     when = {
-      hour = 2;
+      dayOfWeek = [ "Sat" ];
+      hour = 11;
       minute = 0;
     };
     outputs.effects.update-flake-inputs = mkUpdateEffect "update-flake-inputs" "flake-inputs";
